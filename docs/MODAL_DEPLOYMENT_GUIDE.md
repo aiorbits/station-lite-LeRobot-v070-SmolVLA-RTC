@@ -1,6 +1,6 @@
 # Station Lite SmolVLA Cloud Deployment Guide (Modal GPU + Local Ethernet Bridge)
 
-This guide documents the end-to-end architecture and step-by-step setup for running the `station-lite-LeRobot-v070-SmolVLA-RTC` policy (`smolvla` right-7 action space) on a **Station Lite dual-arm robot** using a serverless **Modal T4 GPU** bridged through a **Windows workstation** over a local Ethernet connection.
+This guide documents the end-to-end architecture and step-by-step setup for running the `smolvla` policy (`smolvla` right-7 action space) on a **Station Lite dual-arm robot** using a serverless **Modal T4 GPU** bridged through a **Windows workstation** over a local Ethernet connection.
 
 ---
 
@@ -18,16 +18,16 @@ This guide documents the end-to-end architecture and step-by-step setup for runn
 ```
 
 ### Key Components
-- **Modal Cloud GPU (`modal_server.py`)**: Hosts `station_lite_smolvla_right7_server.py` on a Tesla T4 GPU with the checkpoint mounted on a persistent Modal Volume (`act-storage`).
+- **Modal Cloud GPU (`modal_server.py`)**: Mounts the local `smolvla` directory into `/repo` and hosts `station_lite_smolvla_right7_server.py` on a Tesla T4 GPU with the checkpoint stored on a persistent Modal Volume (`act-storage`).
 - **Local HTTP Proxy (`bridge.py`)**: Runs on the Windows laptop (`0.0.0.0:8008`), forwarding `GET /health` and `POST /predict` requests from the air-gapped Robot PC (`192.168.0.101`) to the Modal HTTPS endpoint.
-- **Robot Control PC (`192.168.0.101`)**: Runs the camera server (`teleimager.image_server` on ZMQ port `60000`) and the guarded execution client (`station_lite_smolvla_right7_guarded.py`).
+- **Robot Control PC (`192.168.0.101`)**: Runs the camera server (`teleimager.image_server` on ZMQ port `60000`) and the guarded execution client (`smolvla/src/station_lite_smolvla_right7_guarded.py`).
 
 ---
 
 ## 2. Cloud Inference Server Setup (Windows Host)
 
 ### 2.1 `modal_server.py`
-The Modal container mounts the checkpoint volume at `/data`, patches relative tokenizer paths in `policy_preprocessor.json` if needed, and launches the inference server on port `8008`.
+The Modal container copies the local `smolvla` folder to `/repo`, mounts the checkpoint volume at `/data`, patches relative tokenizer paths in `policy_preprocessor.json` if needed, and launches the inference server on port `8008`.
 
 > **Note:** Modal resolves `/data` symlinks internally (e.g., `/__modal/volumes/<volume-id>/...`). Check the `checkpoint` field returned by `GET /health` and pass that exact string to `--expected-checkpoint` on the client.
 
@@ -51,7 +51,7 @@ image = (
         "uvicorn",
         "pillow",
     )
-    .add_local_dir("station-lite-LeRobot-v070-SmolVLA-RTC", remote_path="/repo")
+    .add_local_dir("smolvla", remote_path="/repo")
 )
 
 app = modal.App("smolvla-live-server")
@@ -114,6 +114,8 @@ def serve():
 ### 2.2 `bridge.py` (Local Ethernet Proxy)
 Run this alongside `modal serve` to bridge LAN HTTP traffic (`0.0.0.0:8008`) to your active `.modal.run` URL.
 
+> **Firewall Note:** Ensure Windows Defender Firewall allows Python to accept incoming connections on TCP port `8008` over the Ethernet/Private network profile.
+
 ```python
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import urllib.request
@@ -175,11 +177,7 @@ if __name__ == "__main__":
 ```
 
 ### 2.3 Launching the Windows Host Services
-0. **Both Terminals**: Navigate to your workspace and activate the virtual environment:
-   ```powershell
-   .\modal-env\Scripts\Activate.ps1
-   ```
-   *(If PowerShell blocks `Activate.ps1`, run `.\modal-env\Scripts\modal.exe` directly.)*
+Ensure `modal_server.py` and `bridge.py` sit in the parent folder alongside `smolvla/`.
 
 1. **Terminal 1**: Start Modal and copy the generated `.modal.run` URL:
    ```powershell
@@ -211,6 +209,9 @@ curl -s "http://${IP}:8008/health" | python3 -m json.tool
 > **Safety Notice:** `DualTouchRobot` energizes and homes both arms on startup. Ensure the workspace is physically clear and keep an operator hand on the hardware E-stop at all times.
 
 ```bash
+conda activate lumosteleop
+cd ~/smolvla
+
 IP="192.168.0.100"
 export PYTHONPATH="/home/lumos/lumosteleop/.app/runtime:$PYTHONPATH"
 

@@ -30,7 +30,7 @@ Because the Robot PC has no direct internet access and blocks inbound LAN connec
 1. **Terminal 1 (Start Modal T4 GPU Server):**
    Open PowerShell, navigate into the repository root, set your Modal volume/checkpoint variables, and start Modal:
    ```powershell
-   cd <LOCAL_REPO_DIR>\station-lite-LeRobot-v070-SmolVLA-RTC
+   cd <LOCAL_REPO_DIR>\smolvla
    $env:MODAL_VOLUME_NAME = "smolvla-storage"
    $env:MODAL_CHECKPOINT_RELPATH = "checkpoint_010000/010000/pretrained_model"
    modal serve deploy/modal/modal_server.py
@@ -40,7 +40,7 @@ Because the Robot PC has no direct internet access and blocks inbound LAN connec
 2. **Terminal 2 (Start Local HTTP Reverse Proxy on Port `8008`):**
    Open a second PowerShell window in the repository root, point `MODAL_BASE_URL` to your `.modal.run` URL, and start the bridge:
    ```powershell
-   cd <LOCAL_REPO_DIR>\station-lite-LeRobot-v070-SmolVLA-RTC
+   cd <LOCAL_REPO_DIR>\smolvla
    $env:MODAL_BASE_URL = "https://<YOUR-WORKSPACE>--smolvla-live-server-serve.modal.run"
    python deploy/modal/bridge.py
    ```
@@ -69,7 +69,7 @@ Because the Robot PC has no direct internet access and blocks inbound LAN connec
    Open a second SSH tab on `<ROBOT_HOST>`, activate `lumosteleop`, `cd` into the repository folder, and query `/health` through the Windows bridge:
    ```bash
    conda activate lumosteleop
-   cd ~/station-lite-LeRobot-v070-SmolVLA-RTC
+   cd ~/smolvla
    IP="<WINDOWS_LAPTOP_IP>"
 
    curl -s "http://${IP}:8008/health" | python3 -m json.tool
@@ -85,7 +85,7 @@ Because the Robot PC has no direct internet access and blocks inbound LAN connec
 1. **Adjust Cloud Observation Age Limit (One-Time Setup):**
    `v070_demo` defaults to an `800.0` ms local-GPU observation freshness limit, whereas cloud inference over Modal T4 takes ~2.3–2.9 s warmed up (~3.4–4.4 s cold). Raise the limit to `6000.0` ms before launching:
    ```bash
-   cd ~/station-lite-LeRobot-v070-SmolVLA-RTC
+   cd ~/smolvla
    python3 - <<'PATCH'
    import pathlib
    for f in [
@@ -102,7 +102,7 @@ Because the Robot PC has no direct internet access and blocks inbound LAN connec
    ```bash
    pkill -f "v070_demo.run_panel" || true
    sleep 1
-   cd ~/station-lite-LeRobot-v070-SmolVLA-RTC
+   cd ~/smolvla
    IP="<WINDOWS_LAPTOP_IP>"
    export PYTHONPATH="./src:<RUNTIME_DIR>:$PYTHONPATH"
 
@@ -132,7 +132,7 @@ Because the Robot PC has no direct internet access and blocks inbound LAN connec
 
 To run a single target color directly from the terminal without the web UI:
 ```bash
-cd ~/station-lite-LeRobot-v070-SmolVLA-RTC
+cd ~/smolvla
 IP="<WINDOWS_LAPTOP_IP>"
 export PYTHONPATH="<RUNTIME_DIR>:$PYTHONPATH"
 
@@ -175,7 +175,7 @@ python3 src/station_lite_smolvla_right7_guarded.py \
 
 | Error / Symptom | Root Cause | Solution |
 | :--- | :--- | :--- |
-| **`can't open file '/home/lumos/src/...'`** | Command was executed from `/home/lumos` instead of inside the repository folder. | Always run `cd ~/station-lite-LeRobot-v070-SmolVLA-RTC` first. |
+| **`can't open file '/home/lumos/src/...'`** | Command was executed from `/home/lumos` instead of inside the repository folder. | Always run `cd ~/smolvla` first. |
 | **`OSError: [Errno 2] No such file or directory: 'tokenizer'`** | Relative `"tokenizer"` path in `policy_preprocessor.json` fails inside Modal's container. | `deploy/modal/modal_server.py` automatically patches this at container startup to `HuggingFaceTB/SmolVLM2-500M-Video-Instruct`. |
 | **`Checkpoint mismatch` on startup** | Modal mounts `/data` internally to `/__modal/volumes/<VOLUME_ID>/...`. | Query `GET /health` first and pass the exact returned `"checkpoint"` string to `--expected-checkpoint`. |
 | **`TimeoutError: timed out` on `/health` (5 s)** | Idle Modal T4 containers scale to zero and take ~15–25 s to cold-boot. | Prepend `curl -s "http://${IP}:8008/health" > /dev/null &&` so `curl` wakes the container before Python starts. |
