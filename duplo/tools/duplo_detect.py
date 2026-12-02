@@ -96,9 +96,3 @@ def find_pieces(image, colour):
                       "hover_xyz": hover[:3].tolist(), "hover_pose": hover.tolist()})
     found.sort(key=lambda d: -d["area"])
     return found
-
-
-def find_piece(image, colour):
-    """The largest piece of this colour on the grid, or None."""
-    found = find_pieces(image, colour)
-    return found[0] if found else None

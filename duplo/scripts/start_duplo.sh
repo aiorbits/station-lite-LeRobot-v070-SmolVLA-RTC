@@ -69,7 +69,12 @@ need_model() {   # $1 = right|left, $2 = server URL, $3 = name that must be in /
   else echo "[start] $1 model: wrong model at $2: $h"; fi
   return 1
 }
-ARGS=(--port "$PORT")
+# 2 Dec: tries per brick (shifted / missed / blocked brick is retried); back to his 2: DUPLO_MAX_ATTEMPTS=2
+# 2 Dec: arm speed (1.0 = demo speed). 0.25 = careful first tests (default); 0.5 = about twice as fast:
+#   DUPLO_SPEED=0.5 bash ~/smolvla/src/start_duplo.sh both
+SPEED="${DUPLO_SPEED:-0.25}"
+case "$SPEED" in 0.0[5-9]*|0.[1-9]*|1|1.0) ;; *) echo "[start] DUPLO_SPEED must be 0.05..1.0 (got $SPEED)"; exit 1;; esac
+ARGS=(--port "$PORT" --max-attempts "${DUPLO_MAX_ATTEMPTS:-5}" --speed "$SPEED")
 if [ "$MODE" = "mock" ]; then
   ARGS+=(--mode mock)
 else
@@ -88,5 +93,5 @@ else
 fi
 
 # ---- 4. the dashboard -------------------------------------------------------------------
-echo "[start] dashboard ($MODE) on port $PORT. On the laptop: .\\duplo.ps1 open"
+echo "[start] dashboard ($MODE) on port $PORT, speed $SPEED. On the laptop: .\\duplo.ps1 open"
 python3 -B src/duplo_panel.py "${ARGS[@]}" 2>&1 | tee ~/run_panel.log

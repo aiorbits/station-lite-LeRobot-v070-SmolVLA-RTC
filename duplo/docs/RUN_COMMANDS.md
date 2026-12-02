@@ -1,6 +1,6 @@
 # DUPLO Sorter: run commands (cheat sheet)
 
-Last updated 30 Nov 2026. Three machines: the **laptop** (PowerShell), the **VM** (browser SSH from the
+Last updated 30 Nov 2026 (evening). Three machines: the **laptop** (PowerShell), the **VM** (browser SSH from the
 Google Cloud page; prompt `<VM_USER>@vla-instance`), the **robot** (prompt `lumos@ido`).
 Only one program may hold the arms at a time: stop any running panel (Ctrl+C) before starting another
 or before a standalone pick (`pgrep -af "duplo_panel|duplo_client"`).
@@ -139,7 +139,7 @@ pgrep -af "duplo_panel|duplo_client|lumosteleop"; ~/lumosteleop/lumosteleop stat
 3. Green flash then SOLID red = cleared. Still flashing = vendor fault: stop, send a video + `ip -details -statistics link show can0; ip -details -statistics link show can1; dmesg | tail -40`.
 
 ## Teleop recording (robot; dashboard stopped first)
-- Tasks: 12 = right arm, 13 = left grid, **14 = middle strip (`duplo_middle_left`, left arm)**, 15 = planned December yellow-into-middle-box (right).
+- Tasks: 12 = right arm, 13 = left grid, **14 = middle strip (`duplo_middle_left`, left arm)**, **15 = `duplo_yellow_middle_left`** (1 Dec: LEFT arm, yellow -> middle box on the pad, full-VLA slice; sentence "Put the yellow brick in the middle box.").
 - Show only task lines (the file has vendor tokens): `grep -n -A3 "task_id: 1[2345]" ~/lumosteleop/configs/tasks.yml`
 - Add a task (back up first, run once): `cp ~/lumosteleop/configs/tasks.yml ~/tasks.yml.bak_$(date +%Y%m%d_%H%M)` then
   `printf '\n- task_id: 15\n  task_str_id: <name>\n  task_prompt: <sentence>\n  description: <text>\n' >> ~/lumosteleop/configs/tasks.yml`
@@ -150,6 +150,12 @@ pgrep -af "duplo_panel|duplo_client|lumosteleop"; ~/lumosteleop/lumosteleop stat
 - After the first take: `ls ~/lumosteleop/data/$(date +%Y%m%d)/` shows the task's folder.
 - Check each take: `~/miniforge3/envs/lumosteleop/bin/python ~/replay_work/6_tools/episode_tools.py check` (bad -> move to `~/lumosteleop/data_reject/`, redo the row); at the end `... episode_tools.py audit`.
 - Copy a day's task folder: `scp -r lumos@<ROBOT_IP>:~/lumosteleop/data/<YYYYMMDD>/<task folder> "C:/intern/Lumos Stationlite/duplo_demos/<YYYYMMDD>/<task folder>"`
+
+## Choosing models (30 Nov)
+- Left model with the middle strip (after training): VM `DUPLO_LEFT_MODEL=duplo_left84_10k bash ~/start_models.sh`,
+  robot `DUPLO_LEFT_MODEL=duplo_left84_10k bash ~/smolvla/src/start_duplo.sh both`. Without the variable: the old model.
+- Models on Modal (Victor's account): robot `DUPLO_RIGHT_URL=https://... DUPLO_LEFT_URL=https://... bash ~/smolvla/src/start_duplo.sh both` (MODAL_30NOV.md).
+- VM keeps stopping (Spot + 4 h limit): VM_UPGRADE_30NOV.md (Standard copy, same IP).
 
 ## Switches (start_duplo.sh passes the defaults; for a standalone `duplo_client.py` run)
 `--no-finger-check` (finger-path check off), `--no-empty-retry` (closed on nothing: stop, as before 30 Nov), `--no-teacher-approach`, `--no-code-transport`, `--pick-mode aim`.

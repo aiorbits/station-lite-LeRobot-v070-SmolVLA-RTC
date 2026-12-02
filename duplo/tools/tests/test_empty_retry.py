@@ -1,4 +1,4 @@
-"""EMPTY GRIP RETRY test (30 Nov, run 111214): the first close finds nothing (the user moved the brick during the
+r"""EMPTY GRIP RETRY test (30 Nov, run 111214): the first close finds nothing (the user moved the brick during the
 last descent) -> arm open and up, his empty-grasp retry looks again, the second try is normal -> placed.
 Same fakes as test_finger_check.py (finger check left real).
 

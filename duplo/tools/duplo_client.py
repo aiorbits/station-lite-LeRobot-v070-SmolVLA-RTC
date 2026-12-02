@@ -87,6 +87,14 @@ ARM_CONFIG = {
              "xyz_min": [0.119, -0.352, 0.159], "xyz_max": [0.454, 0.063, 0.367], "release_z": 0.183},
 }
 ARM_RELEASE_Z_M = 0.175
+# --model-drop (2 Dec): box the drop model's own demos stayed in, joined to the arm's pick box above.
+# left = the 30 yellow-slice demos (task 15, 1 Dec, commanded poses): they carry higher (z up to 0.411)
+# and let go over the middle box at z 0.235-0.285. Same numbers as pure_vla_client.SLICE_BOXES.
+MODEL_DROP_BOXES = {
+    "left": {"xyz_min": [0.125, -0.325, 0.170], "xyz_max": [0.467, 0.005, 0.411]},
+}
+MODEL_DROP_RISE_M = 0.030
+MODEL_CLOSE_WAIT_CHUNKS = 3   # --model-close: chunks the model may take to close after the centring, then code closes     # --model-drop: finished once the hand is 3 cm above where the model let go
 # Box the demos' commanded poses stayed in (metres), widened by WORKSPACE_PAD_M.
 DEMO_XYZ_MIN = np.array([0.112, -0.018, 0.135])
 DEMO_XYZ_MAX = np.array([0.441, 0.304, 0.369])
@@ -98,6 +106,7 @@ BRIDGE_STEPS = 6               # first 6 of the 20 points blend from the measure
 RATE_HZ = 30.0                 # demos were recorded at 30 Hz
 GRIP_CLOSED_M = 0.040
 GRIP_OPEN_M = 0.060
+GRIP_HELD_MAX_M = 0.045       # gripper wider than this = holding nothing (same 0.045 as the exit-Home rule)
 RELEASE_HOLD_STEPS = 6        # ~0.2 s at demo speed with the gripper open before lifting
 RELEASE_TOO_HIGH_M = 0.020    # the model may not let go more than 2 cm above the demos' release height
 RELEASE_LIFT_M = 0.060        # straight up this far after the release (at least to DONE_MIN_Z_M + 2 cm)
@@ -152,6 +161,16 @@ def parse_args(argv=None):
     ap.add_argument("--no-repick-moved", dest="repick_moved", action="store_false",
                     help="brick > 60 mm from its cell at the hover: go on with the model's chunk (before 30 Nov); "
                          "default: up, the head camera looks again, pick it at its new cell")
+    ap.add_argument("--no-wrist-first", dest="wrist_first", action="store_false",
+                    help="brick not where the head camera said: always up + look again (before 2 Dec); default: if "
+                         "the wrist camera sees exactly ONE whole brick of that colour, go straight over it")
+    ap.add_argument("--no-moved-aside", dest="moved_aside", action="store_false",
+                    help="brick moved: only straight up before the head camera looks again (before 2 Dec); default: "
+                         "up, then over this arm's pad, so the arm does not hide the brick from the head camera")
+    ap.add_argument("--no-aim-lost-retry", dest="aim_lost_retry", action="store_false",
+                    help="code aiming cannot line up on the brick (not seen / too far) with the gripper EMPTY: stop "
+                         "and wait for the operator (before 2 Dec); default: up, the dashboard looks again and "
+                         "retries, like a moved brick (counts as one of the tries per brick)")
     ap.add_argument("--no-empty-retry", dest="empty_retry", action="store_false",
                     help="gripper closed on nothing: stop and wait for the operator (before 30 Nov); default: up, "
                          "open, the dashboard looks again and retries (teacher's empty-grasp path)")
@@ -159,6 +178,20 @@ def parse_args(argv=None):
                     help="with --vla-led: send the model's approach chunks as they are; default: the teacher's "
                          "approach smoothing (straight line to the cell hover, his curved align + descent, "
                          "joint-step refine)")
+    ap.add_argument("--max-approach-chunks", type=int, default=None,
+                    help="2 Dec, with --vla-led: chunks the model may take to start its grip before code aiming "
+                         f"takes over (default {VLA_MAX_APPROACH_CHUNKS}). With --no-code-takeoff the model rises from "
+                         "Home itself and the slice model started closing at chunk 6-10 (2 Dec pure runs): use 14")
+    ap.add_argument("--model-close", action="store_true",
+                    help="2 Dec, with --vla-led: code ONLY centres the hand and turns the wrist when the model starts "
+                         "its grip; the MODEL then closes and lifts itself (the hand is held on the centred spot "
+                         "until the fingers have closed). If the model does not close within "
+                         "MODEL_CLOSE_WAIT_CHUNKS chunks, the code closes. Off = code closes and lifts")
+    ap.add_argument("--model-drop", action="store_true",
+                    help="2 Dec, with --vla-led: the code-helped pick as usual, then the MODEL carries and lets go "
+                         "itself (for a model trained on box drops, e.g. yellow_left_30k): no code transport, no "
+                         "pad set-down rule, finish once it rose 3 cm after letting go; workspace box widened to "
+                         "that model's demos (MODEL_DROP_BOXES). Off = unchanged behaviour")
     ap.add_argument("--arm", choices=("right", "left"), default="right",
                     help="which arm; left = the left model (serve it on its own port, e.g. 8012)")
     ap.add_argument("--left-can-interface", default="can0",
@@ -191,6 +224,14 @@ def parse_args(argv=None):
         ap.error("--grasp-z must be 0.165..0.200 m (demo grasps were 0.177-0.185)")
     if not args.check and not args.confirm_clear:
         ap.error("real motion needs --confirm-clear (DualTouchRobot homes BOTH arms at start)")
+    if args.model_close and not args.vla_led:
+        ap.error("--model-close goes with --vla-led (the code centres + turns, the model closes)")
+    if args.model_drop:
+        if not args.vla_led:
+            ap.error("--model-drop goes with --vla-led (code-helped pick, then the model carries and drops)")
+        if args.arm not in MODEL_DROP_BOXES:
+            ap.error(f"--model-drop: no trained drop model for the {args.arm} arm yet")
+        args.code_transport = False          # the model carries
     return args
 
 
@@ -317,6 +358,16 @@ def apply_arm_config(arm_name):
     import duplo_aim
     if arm_name == "right" or duplo_aim.LEFT_PROFILE is not None:
         duplo_aim.set_arm(arm_name)       # both directions (the dashboard bridge alternates arms)
+
+
+def apply_model_drop_box(arm_name):
+    """--model-drop: widen this process's workspace box to also hold the drop model's demos."""
+    global DEMO_XYZ_MIN, DEMO_XYZ_MAX
+    box = MODEL_DROP_BOXES[arm_name]
+    DEMO_XYZ_MIN = np.minimum(DEMO_XYZ_MIN, np.array(box["xyz_min"], dtype=float))
+    DEMO_XYZ_MAX = np.maximum(DEMO_XYZ_MAX, np.array(box["xyz_max"], dtype=float))
+    print(f"[MODEL DROP] workspace box {np.round(DEMO_XYZ_MIN, 3).tolist()} .. "
+          f"{np.round(DEMO_XYZ_MAX, 3).tolist()} (+{WORKSPACE_PAD_M} m)", flush=True)
 
 
 def observe(arm, image_client, session, seq, args):
@@ -653,6 +704,10 @@ def aim_and_grasp(arm, image_client, args, cell=None):
         if getattr(args, "empty_retry", True):
             raise _EmptyGrip("aim: gripper closed on nothing")
         raise RuntimeError("aim: gripper closed on nothing")
+    # 2 Dec (run 133707): the dashboard's lift check reads the grip mode to know how wide a held brick may be
+    # (short ends of a 2x4 = up to 65 mm). Code aiming did not record it, so a 52 mm short-end hold after a
+    # code-aim fallback looked "too wide" and the session paused itself after a good pick.
+    RUN_RESULT["aim_grip_mode"] = grip_mode
     move_cartesian(arm, args, np.r_[pose[:2], AIM_LIFT_Z_M, pose[3:6]], 0.000, 1.5, "lift")
     # Turn the wrist back to the demos' grasp angle so the model's carry plan starts from a
     # hand angle it knows (24 Nov: after a 45 deg aim turn all 20 carry targets failed IK).
@@ -1011,6 +1066,9 @@ def vla_grasp(arm, image_client, args):
             kind, size, close = duplo_aim.red_square_kind(red)
             print(f"[RED CHECK] {kind} (outline sum {size:.0f}){'  CLOSE CALL' if close else ''}", flush=True)
             RUN_RESULT["red_square"] = {"kind": kind, "outline_sum_px": round(size, 1), "close_call": close}
+    if getattr(args, "model_close", False):
+        print("[VLA GRASP] centred and turned: the model closes from here", flush=True)
+        return goal
     move_cartesian(arm, args, goal, 0.000, 1.0, "close")
     time.sleep(0.5)
     held = float(arm.get_gripper_distance())
@@ -1136,10 +1194,36 @@ def teacher_approach_segment(arm, image_client, args, cell, actions):
         s = ideal if fix_turn else duplo_aim.solve_aim(pose, obb, short_end_trim_mm=trim90(args),
                                                         turn_override_deg=0.0)
         shift = float(np.hypot(s["dx"], s["dy"]))
+        if (shift > MOVED_AWAY_M and getattr(args, "wrist_first", True) and shift <= WRIST_FIRST_MAX_M
+                and "wrist_first" not in RUN_RESULT):        # once per try: still off after the slide -> head camera
+            # 2 Dec (user: "wrist first, then the pad"): the wrist sees exactly one whole brick of this colour ->
+            # it is the one; slide over it at hover height (this pick's cell position becomes that spot), and the
+            # next look does the usual centre + descent. Two of that colour or one cut off -> the head camera.
+            n_same, cut = wrist_same_colour_bricks(frame, args.target_color)
+            if n_same == 1 and not cut:
+                seen = np.r_[pose[0] + s["dx"], pose[1] + s["dy"]]
+                duplo_aim.CELL_GRASP_XY[cell] = (float(seen[0]), float(seen[1]))
+                RUN_RESULT["wrist_first"] = {"shift_mm": round(1000 * shift, 1), "cell": cell,
+                                             "seen_xy": [round(float(v), 4) for v in seen]}
+                print(f"[WRIST FIRST] the {args.target_color} brick is {1000 * shift:.0f} mm from {cell}, the wrist "
+                      f"sees just this one: going straight over it", flush=True)
+                goal = np.r_[seen, max(float(pose[2]), AIM_HOVER_Z_M), pose[3:6]]
+                n = max(12, int(math.ceil(shift / 0.006)))
+                w = 0.5 - 0.5 * np.cos(np.pi * np.linspace(1.0 / n, 1.0, n))
+                seg = np.empty((n, 7))
+                seg[:, :6] = pose + w[:, None] * (goal - pose)
+                seg[:, 6] = max(grip, VLA_CLOSE_START_M + 0.005)
+                return seg, "wrist first"
+            print(f"[WRIST FIRST] not used: the wrist sees {n_same} {args.target_color} brick(s)"
+                  f"{', one cut off by the edge' if cut else ''}; asking the head camera", flush=True)
         if shift > MOVED_AWAY_M and getattr(args, "repick_moved", True):
             print(f"[MOVED] the {args.target_color} brick is {1000 * shift:.0f} mm from where the head camera "
                   f"saw it: not going down; up, look again, pick it at its new place", flush=True)
-            RUN_RESULT["moved"] = {"shift_mm": round(1000 * shift, 1), "cell": cell}
+            RUN_RESULT["moved"] = {"shift_mm": round(1000 * shift, 1), "cell": cell,
+                                   # 2 Dec: hand xy that would centre on the brick the wrist sees (same meaning as
+                                   # a cell's grasp xy), so the dashboard can go there if the head camera keeps
+                                   # giving the same cell while the wrist keeps seeing the brick elsewhere
+                                   "seen_xy": [round(float(pose[0] + s["dx"]), 4), round(float(pose[1] + s["dy"]), 4)]}
             raise _Moved()
         if shift > TEACHER_DESCENT_MAX_XY_M or abs(turn) > TEACHER_DESCENT_MAX_TURN_DEG:
             print(f"[TEACHER APPROACH] piece {1000 * shift:.0f} mm / {turn:.0f} deg off: too far for his "
@@ -1282,6 +1366,34 @@ class _Crowded(Exception):
 
 PICK_MOVED = 5         # 30 Nov: at the hover the brick is much further from its cell than the head camera said
 MOVED_AWAY_M = 0.060   # = the teacher's descent limit (TEACHER_DESCENT_MAX_XY_M)
+WRIST_FIRST_MAX_M = 0.150     # wrist first: go straight over a brick at most this far away (it is in the wrist view)
+WRIST_EDGE_PX = 6             # a brick outline this close to the wrist view's work box edge is cut off: not trusted
+
+
+def wrist_same_colour_bricks(frame, colour):
+    """2 Dec, wrist first: how many bricks of this colour the wrist camera sees in its whole work box, and
+    whether any of them is cut off by the edge (same colour mask and size limits as duplo_aim.detect_piece)."""
+    import cv2
+    import duplo_aim
+    bgr = (cv2.imdecode(np.frombuffer(bytes(frame), dtype=np.uint8), cv2.IMREAD_COLOR)
+           if isinstance(frame, (bytes, bytearray, memoryview)) else np.asarray(frame))
+    if bgr is None or bgr.ndim != 3:
+        return 0, True
+    mask = duplo_aim.wrist_mask(cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV), colour)
+    found = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    contours = found[0] if len(found) == 2 else found[1]
+    x0, y0, x1, y1 = duplo_aim.WRIST_WORK_BOX
+    n, cut = 0, False
+    for c in contours:
+        if float(cv2.contourArea(c)) < duplo_aim.WRIST_MIN_AREA_PX:
+            continue
+        bx, by, bw, bh = cv2.boundingRect(c)
+        if bx + bw < x0 or bx > x1 or by + bh < y0 or by > y1:
+            continue                          # outside the work box: not on the grid under the hand
+        n += 1
+        if bx <= x0 + WRIST_EDGE_PX or by <= y0 + WRIST_EDGE_PX or bx + bw >= x1 - WRIST_EDGE_PX                 or by + bh >= y1 - WRIST_EDGE_PX:
+            cut = True
+    return n, cut
 
 
 class _Moved(Exception):
@@ -1289,6 +1401,34 @@ class _Moved(Exception):
     the brick more than MOVED_AWAY_M from where the head camera put it. Not going down: straight up, the head
     camera looks again (his empty-grasp retry path) and the arm goes to the brick's new cell. --no-repick-moved =
     go on with the model's chunk as before."""
+
+
+def _step_aside(arm, args, why):
+    """2 Dec: up, then over this arm's pad (where it waits after a place anyway), so the arm does not hide the grid
+    from the head camera's next look (runs 141155 / 152039: a hovering arm hid the brick or its neighbour).
+    --no-moved-aside = only straight up, as before."""
+    here = _pose_now(arm)
+    if here[2] < AIM_HOVER_Z_M - 0.003:
+        move_cartesian(arm, args, np.r_[here[:2], AIM_HOVER_Z_M, here[3:6]], 0.080, 1.2, f"straight up ({why})")
+    if getattr(args, "moved_aside", True):
+        import duplo_aim
+        here = _pose_now(arm)
+        aside = np.r_[duplo_aim.RELEASE_XY, max(AIM_HOVER_Z_M, here[2]), duplo_aim.RELEASE_RPY]
+        dist = float(np.linalg.norm(aside[:2] - here[:2]))
+        if dist > 0.02:
+            move_cartesian(arm, args, aside, 0.080, max(1.5, dist / 0.08), f"aside over the pad ({why})")
+
+
+def _aim_lost(arm, args, exc):
+    """2 Dec (run 131523: the user shifted the brick during the last approach; the model went down where it was,
+    code aiming then saw no brick / a 78 mm shift and the pick STOPPED, so it was never tried again). Gripper
+    still empty -> the moved-brick path: up, the dashboard looks again and retries. Holding something, or
+    --no-aim-lost-retry -> the old stop (return 1)."""
+    if getattr(args, "aim_lost_retry", True) and float(arm.get_gripper_distance()) >= GRIP_HELD_MAX_M:
+        print(f"[AIM LOST] {exc}; gripper empty: up, look again, try again", flush=True)
+        RUN_RESULT["moved"] = {"aim_lost": str(exc)}
+        raise _Moved()
+    return 1
 
 
 PICK_EMPTY = 6         # 30 Nov: the gripper closed on nothing (brick moved / missed); arm already open and lifted
@@ -1324,6 +1464,14 @@ def run_motion(args, server, health, *, robot=None, image_client=None, target=No
             image_client = ImageClient(host=args.img_host, auto_subscribe=False)
             image_client.start_subscriptions()
         arm = getattr(robot, f"{args.arm}_arm")
+        if target is not None and target.get("xy") is not None:
+            # 2 Dec: the dashboard says "go where the wrist saw it" (the head camera's cell was wrong twice):
+            # this pick's cell position is the wrist's spot (every cell lookup below uses it); the next
+            # apply_arm_config puts the taught cell table back
+            import duplo_aim
+            duplo_aim.CELL_GRASP_XY[target["cell"]] = (float(target["xy"][0]), float(target["xy"][1]))
+            print(f"[WRIST SPOT] {target['cell']}: going to where the wrist saw the brick "
+                  f"{np.round(target['xy'], 3).tolist()} (not the cell centre)", flush=True)
         if target is None:
             target = head_camera_check(image_client, args.target_color, args.arm) if args.target_color else None
         if args.target_color and target is None:
@@ -1357,6 +1505,13 @@ def run_motion(args, server, health, *, robot=None, image_client=None, target=No
         approach_chunks = 0
         descended = False                    # teacher's curved descent done: at grip height, gripper open
         close_waits = 0
+        model_drop = bool(getattr(args, "model_drop", False))   # the dashboard's args have no such switch
+        max_approach = getattr(args, "max_approach_chunks", None) or VLA_MAX_APPROACH_CHUNKS
+        model_close = bool(getattr(args, "model_close", False))
+        hold_pose = None                     # --model-close: the centred grip pose the hand stays on until closed
+        risen = False                        # --model-close: hand back up at the carry floor after the model's own lift
+        close_wait = 0
+        drop_z = None
         seq = 0
         pending = None                       # (future, payload, observation time) of a prefetched chunk
         for index in range(args.max_chunks):
@@ -1376,7 +1531,7 @@ def run_motion(args, server, health, *, robot=None, image_client=None, target=No
             pos, _ = arm.get_ee_pose_euler()
             if float(np.asarray(pos).reshape(3)[2]) >= AIM_BEEN_HIGH_Z_M:
                 been_high = True
-            if args.vla_led and not was_closed:
+            if args.vla_led and not was_closed and hold_pose is None:
                 # VLA-led approach (teacher's _run_descending_contact / _run_grasping split): the model
                 # moves; when its chunk starts to close the gripper, the code checks + centres + closes.
                 import duplo_aim
@@ -1416,8 +1571,8 @@ def run_motion(args, server, health, *, robot=None, image_client=None, target=No
                     if off_cell > VLA_MAX_OFF_CELL_M:
                         reason = (f"model wants to grip {1000 * off_cell:.0f} mm from {target['cell']} "
                                   f"(where the head camera saw the {args.target_color} piece)")
-                elif approach_chunks > VLA_MAX_APPROACH_CHUNKS:
-                    reason = f"model has not started the grip after {VLA_MAX_APPROACH_CHUNKS} chunks"
+                elif approach_chunks > max_approach:
+                    reason = f"model has not started the grip after {max_approach} chunks"
                 try:
                     if reason is None and starts_grip:
                         save_chunk(args.log_dir, index, payload["state"], actions, np.zeros(0))
@@ -1427,7 +1582,11 @@ def run_motion(args, server, health, *, robot=None, image_client=None, target=No
                             pre[:, 6] = 0.080
                             send_model_segment(arm, args, pre, f"{index} approach")
                         _gate(hook, "pre_close")         # last chance to switch brick (teacher: before GRASPING)
-                        vla_grasp(arm, image_client, args)
+                        aligned = vla_grasp(arm, image_client, args)
+                        if model_close:
+                            hold_pose = np.asarray(aligned, dtype=float)
+                            aimed = True
+                            continue                 # next look: the model closes and lifts itself
                         aimed = was_closed = True
                         _emit(hook, "grasped", width=float(arm.get_gripper_distance()))
                         # Straight up to the carry floor first (teacher: his code does the lift +
@@ -1461,14 +1620,14 @@ def run_motion(args, server, health, *, robot=None, image_client=None, target=No
                         vla_fallback_to_code_aim(arm, image_client, args, target["cell"], str(exc))
                     except (RuntimeError, ValueError) as exc2:
                         print(f"[AIM STOP] {exc2}", flush=True)
-                        return 1
+                        return _aim_lost(arm, args, exc2)
                     aimed = was_closed = lifted_sent = True
                     _emit(hook, "grasped", width=float(arm.get_gripper_distance()))
                     _emit(hook, "lifted", width=float(arm.get_gripper_distance()))
                     continue
                 except (RuntimeError, ValueError) as exc:
                     print(f"[VLA STOP] {exc}", flush=True)
-                    return 1
+                    return _aim_lost(arm, args, exc)
                 if args.teacher_approach:
                     try:
                         t_seg, kind = teacher_approach_segment(arm, image_client, args, target["cell"], actions)
@@ -1481,6 +1640,29 @@ def run_motion(args, server, health, *, robot=None, image_client=None, target=No
                         segment, conditioned = t_seg, True
                         descended = descended or kind == "descent"
                 segment[:, 6] = np.maximum(segment[:, 6], VLA_CLOSE_START_M + 0.005)   # teacher: open during approach
+            if hold_pose is not None and not was_closed:
+                # --model-close: the model's own chunk, but the hand stays on the centred, turned spot
+                # (x, y, wrist angle; never lower than it) until its fingers have closed; then it lifts freely
+                closed_at = np.flatnonzero(segment[:, 6] < GRIP_CLOSED_M)
+                n_hold = int(closed_at[0]) + 1 if len(closed_at) else len(segment)
+                segment[:n_hold, 0:2] = hold_pose[0:2]
+                segment[:n_hold, 3:6] = hold_pose[3:6]
+                segment[:n_hold, 2] = np.maximum(segment[:n_hold, 2], hold_pose[2] - 0.003)
+                if len(closed_at):
+                    print(f"[MODEL CLOSE] chunk {index}: model closes at point {int(closed_at[0])}, "
+                          f"then lifts itself", flush=True)
+                    RUN_RESULT["close_by"] = "model"
+                else:
+                    close_wait += 1
+                    print(f"[MODEL CLOSE] chunk {index}: model not closing yet ({close_wait}/"
+                          f"{MODEL_CLOSE_WAIT_CHUNKS}); hand held on the centred spot", flush=True)
+                    if close_wait >= MODEL_CLOSE_WAIT_CHUNKS:
+                        print("[MODEL CLOSE] model did not close: code closes", flush=True)
+                        RUN_RESULT["close_by"] = "code"
+                        move_cartesian(arm, args, hold_pose, 0.000, 1.0, "close")
+                        time.sleep(0.5)
+                        was_closed = True
+                        continue
             if (args.aim and not aimed and not was_closed
                     and (took_off or been_high or index >= AIM_TAKEOVER_BY_CHUNK)):
                 # The model has lifted the arm clear of Home; from here the code goes to the piece
@@ -1493,7 +1675,7 @@ def run_motion(args, server, health, *, robot=None, image_client=None, target=No
                     aim_and_grasp(arm, image_client, args, cell=target["cell"])
                 except (RuntimeError, ValueError) as exc:
                     print(f"[AIM STOP] {exc}", flush=True)
-                    return 1
+                    return _aim_lost(arm, args, exc)
                 aimed = True
                 was_closed = lifted_sent = True
                 _emit(hook, "grasped", width=float(arm.get_gripper_distance()))
@@ -1544,7 +1726,11 @@ def run_motion(args, server, health, *, robot=None, image_client=None, target=No
                     bridge_chunk_start(segment, arm)
             else:
                 bridge_chunk_start(segment, arm)
-            if was_closed and not released:
+            if was_closed and model_close and not risen:
+                # --model-close: the model lifts from grip height itself; the carry floor starts once the
+                # hand has reached it (otherwise the floor bends its first lift points up and the jump stops it)
+                risen = float(_pose_now(arm)[2]) >= CARRY_FLOOR_Z_M - 0.005
+            if was_closed and not released and (not model_close or risen):
                 # Carry floor: while holding a piece, no point lower than CARRY_FLOOR_Z_M unless it is
                 # over the pad (25 Nov: the model carried at +25 mm and knocked another brick).
                 import duplo_aim
@@ -1570,6 +1756,14 @@ def run_motion(args, server, health, *, robot=None, image_client=None, target=No
                     print(f"[RELEASE] placement would let go at z={segment[release_at, 2]:.3f} m, too high; "
                           f"code sets the piece down", flush=True)
                     return finish_with_code_set_down(arm, args)
+            elif was_closed and model_drop:
+                # --model-drop: the model lets go where and when it decides (over the box, high up);
+                # nothing is held back or lifted by code, the guards below still check every point
+                opening = np.flatnonzero(segment[:, 6] > GRIP_OPEN_M)
+                if len(opening) and drop_z is None:
+                    drop_z = float(segment[int(opening[0]), 2])
+                    RUN_RESULT["model_drop_xyz"] = np.round(segment[int(opening[0]), :3], 3).tolist()
+                    print(f"[MODEL DROP] model lets go at {RUN_RESULT['model_drop_xyz']}", flush=True)
             elif was_closed:
                 opening = np.flatnonzero(segment[:, 6] > GRIP_OPEN_M)
                 import duplo_aim
@@ -1700,7 +1894,13 @@ def run_motion(args, server, health, *, robot=None, image_client=None, target=No
             # Finish as soon as the arm has lifted clear after the release. Waiting for the
             # model to go still is too late: on the robot (24 Nov) it went back toward the
             # grid for a second pick after placing.
-            if released and float(segment[-1, 2]) >= DONE_MIN_Z_M:
+            if released and model_drop:
+                z_now = float(np.asarray(arm.get_ee_pose_euler()[0]).reshape(3)[2])
+                if drop_z is not None and z_now >= drop_z + MODEL_DROP_RISE_M:
+                    print(f"[DONE] the model let go and rose to z={z_now:.3f}", flush=True)
+                    finished_ok = True
+                    return 0
+            elif released and float(segment[-1, 2]) >= DONE_MIN_Z_M:
                 print("[DONE] released and lifted clear", flush=True)
                 finished_ok = True
                 return 0
@@ -1717,10 +1917,7 @@ def run_motion(args, server, health, *, robot=None, image_client=None, target=No
         return 1
     except _Moved:
         try:
-            here = _pose_now(arm)
-            if here[2] < AIM_HOVER_Z_M - 0.003:
-                move_cartesian(arm, args, np.r_[here[:2], AIM_HOVER_Z_M, here[3:6]], 0.080, 1.2,
-                               "straight up (brick moved)")
+            _step_aside(arm, args, "brick moved")
             finished_ok = True
             return PICK_MOVED
         except (RuntimeError, ValueError) as exc:
@@ -1735,10 +1932,7 @@ def run_motion(args, server, health, *, robot=None, image_client=None, target=No
         return PICK_EMPTY
     except _Crowded:
         try:
-            here = _pose_now(arm)
-            if here[2] < AIM_HOVER_Z_M - 0.003:
-                move_cartesian(arm, args, np.r_[here[:2], AIM_HOVER_Z_M, here[3:6]], 0.080, 1.2,
-                               "straight up (finger path blocked)")
+            _step_aside(arm, args, "finger path blocked")       # 2 Dec: the head camera must see the neighbour
             finished_ok = True
             return PICK_CROWDED
         except (RuntimeError, ValueError) as exc:
@@ -1786,6 +1980,8 @@ def run_motion(args, server, health, *, robot=None, image_client=None, target=No
 def main(argv=None):
     args = parse_args(argv)
     apply_arm_config(args.arm)
+    if args.model_drop:
+        apply_model_drop_box(args.arm)
     print(f"[ARM] {args.arm}: unfold {np.round(READY_Q, 3).tolist()}, release z {ARM_RELEASE_Z_M}", flush=True)
     server = args.server.rstrip("/")
     health = validate_right7_health(server, args.expected_checkpoint)

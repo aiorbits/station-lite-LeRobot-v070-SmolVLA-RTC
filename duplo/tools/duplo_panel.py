@@ -21,6 +21,7 @@ Teal pieces are "blue" in his page. Ctrl+C here stops; the arm finishes its piec
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import json
 import sys
 import threading
@@ -143,8 +144,17 @@ def parse_args(argv=None):
     ap.add_argument("--lease-ttl-s", type=float, default=60.0,
                     help="pause the robot when the browser page has sent no heartbeat for this long; his "
                          "default 3 s, then our 10 s, paused runs: the Home move between arms took longer (26 Nov)")
+    ap.add_argument("--no-moved-first", dest="moved_first", action="store_false",
+                    help="after a brick moved mid-pick, his roomiest-first choice as before 2 Dec; default: that "
+                         "brick is tried again first at its new spot")
+    ap.add_argument("--max-attempts", type=int, default=2,
+                    help="2 Dec: tries per brick before the dashboard gives up on it (a shifted / missed / blocked "
+                         "brick is looked at again and retried). His contracts.py: 2, and his validate() allows "
+                         "only 1-2 (Phase 1); set here after his check. 1-10; default 2 = his value")
     ap.add_argument("--run-dir", type=Path, default=None)
     args = ap.parse_args(argv)
+    if not 1 <= args.max_attempts <= 10:
+        ap.error("--max-attempts must be 1..10")
     arms = {}
     for arm in ("right", "left"):
         server, ckpt = getattr(args, f"{arm}_server"), getattr(args, f"{arm}_checkpoint")
@@ -166,12 +176,18 @@ def main(argv=None, *, image_client_cls=None, robot_cls=None, health_fn=None):
     bridge = DuploBridge(motion=(args.mode == "live"), arms=args.arms, pick_mode=args.pick_mode,
                          speed=args.speed, img_host=args.img_host, run_dir=run_dir,
                          confirm_startup_home=args.confirm_startup_home, confirm_exit_home=args.confirm_exit_home,
+                         moved_first=args.moved_first,
                          image_client_cls=image_client_cls, robot_cls=robot_cls, health_fn=health_fn)
     bridge.admit()
     extra = {} if args.max_observation_age_ms is None else {"max_observation_age_ms": float(args.max_observation_age_ms)}
     budgets = SafetyBudgets(batch_deadline_s=float(args.batch_deadline_s), lease_ttl_s=float(args.lease_ttl_s), **extra)
     budgets.validate()
     service = SessionService(bridge=bridge, budgets=budgets, logger=DemoRunLogger(run_dir))
+    if args.max_attempts != budgets.max_attempts_per_object:
+        # his SafetyBudgets is frozen and his validate() (also run inside SessionService) caps it at 2: after his
+        # checks, the session gets a copy with only this one value changed; every other budget stays as he checked
+        service.budgets = dataclasses.replace(budgets, max_attempts_per_object=int(args.max_attempts))
+        print(f"[PANEL] tries per brick: {service.budgets.max_attempts_per_object} (his default 2)", flush=True)
     server = DuploPanelServer(service, bridge, host=args.host, port=args.port)
     server.start()
     print(f"[DUPLO PANEL] {args.mode}: http://{server.host}:{server.port}  arms={sorted(args.arms)} "
