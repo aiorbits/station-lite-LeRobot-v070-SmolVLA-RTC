@@ -1,4 +1,4 @@
-"""MOVED test (30 Nov): the wrist camera at the hover sees the brick 115 mm from where the head camera put it
+r"""MOVED test (30 Nov): the wrist camera at the hover sees the brick 115 mm from where the head camera put it
 (the user moved it mid-pick, run 094532) -> no descent, straight up, his empty-grasp retry looks again, the
 second try is normal -> picked and placed. Same fakes as test_finger_check.py.
 

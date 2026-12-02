@@ -234,7 +234,7 @@
 
   <div class="main">
     <div class="table-area">
-      <div class="maphint" id="maphint"><b>Press and hold a brick</b>, then drop it in the queue (or on the cork pad): first drop = 1, next = 2. Drag a queued brick again to take it off.</div>
+      <div class="maphint" id="maphint"><b>Press and hold a brick</b>, then drop it in the queue (or on the cork pad): the newest drop goes first (#1), the earlier ones move down. Drag a queued brick again to take it off.</div>
       <svg id="map" viewBox="0 0 560 380" aria-label="The table seen from above"></svg>
       <div class="pop" id="pop"></div>
       <div class="under">
@@ -461,8 +461,17 @@ function addToQueue(id, first) {
     renderQueue(); draw(); return;
   }
   state.queue = state.queue.filter(x => x !== id);
-  first ? state.queue.unshift(id) : state.queue.push(id);
-  toast(first ? `⏭ ${p.colour} ${p.shape} goes <b>next</b>` : `➕ ${p.colour} ${p.shape} added to the queue (#${state.queue.indexOf(id) + 1})`);
+  // 1 Dec (user): a newly dropped brick goes FIRST, the old #1 becomes #2. Exception: while the arm is already
+  // picking the current #1, the new brick goes right after it (moving it to the very front would switch the
+  // running pick mid-way). NEW_GOES_FIRST = false = the old order (append to the end).
+  const NEW_GOES_FIRST = true;
+  if (first) state.queue.unshift(id);
+  else if (!NEW_GOES_FIRST) state.queue.push(id);
+  else state.queue.splice(state.queue.length && state.queue[0] === state.target ? 1 : 0, 0, id);
+  const pos = state.queue.indexOf(id) + 1;
+  toast(first ? `⏭ ${p.colour} ${p.shape} goes <b>next</b>`
+    : pos === 1 ? `⏭ ${p.colour} ${p.shape} is now <b>#1</b>; the others move down`
+    : `➕ ${p.colour} ${p.shape} is #${pos} (right after the brick being picked now)`);
   ev("PRIORITY_QUEUED", `${id} -> position ${state.queue.indexOf(id) + 1}`);
   renderQueue(); draw();
 }
@@ -959,6 +968,15 @@ if (window.DUPLO_LIVE) (function live() {
                                     angle: p.angle, placed: p.on_pad, arm: p.arm, pickable: p.pickable, missed: p.missed || 0, picking: !!p.picking }))
                        .filter(p => p.placed || ALL_CELLS.includes(p.cell));
       state.picks = t.picks;
+      // 2 Dec: a queued brick the robot cannot pick first (neighbour too close): alert + off the queue
+      if (state.queueAlertSeq === undefined)       // page just (re)loaded: older alerts are not shown again
+        state.queueAlertSeq = Math.max(0, ...(t.queue_alerts || []).map(a => a.seq));
+      for (const a of (t.queue_alerts || [])) {
+        if (a.seq <= (state.queueAlertSeq || 0)) continue;
+        state.queueAlertSeq = a.seq;
+        state.queue = state.queue.filter(x => x !== a.id);
+        toast(`⚠️ <b>Neighbour too close</b><br>${a.text}`, "err");
+      }
       document.querySelector(".mock").textContent = t.motion ? "Live: robot moves" : "Mock: no motion";
       document.querySelector(".mock").style.borderStyle = t.motion ? "solid" : "dashed";
       renderQueue(); drawPicks(); draw();

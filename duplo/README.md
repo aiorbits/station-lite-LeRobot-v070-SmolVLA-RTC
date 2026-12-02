@@ -60,9 +60,9 @@ his dashboard (done) -> 2 right arm (done) -> 3 left arm (done) -> 4 show the te
 | `scripts/start_models.sh` (VM), `scripts/start_duplo.sh` (robot), `scripts/duplo.ps1` (laptop) | the 3 start scripts |
 | `modal/modal_duplo_server.py` | both models on Modal (teacher's `docs/MODAL_DEPLOYMENT_GUIDE.md` pattern) |
 | `docs/RUN_COMMANDS.md` | **daily cheat sheet** (all commands, troubleshooting, teleop recording) |
-| `docs/TRAIN_MIDDLE_30NOV.md`, `docs/MODAL_30NOV.md` | middle-strip training steps; Modal steps |
+| `docs/TRAIN_MIDDLE_30NOV.md`, `docs/MODAL_30NOV.md`, `docs/VM_UPGRADE_30NOV.md` | middle-strip training steps; Modal steps; Spot VM -> Standard VM (same IP) |
 | `docs/WORKLOG.md` | the full running log 23-30 Nov (every change, every robot run, decisions) |
-| `docs/steps_to_the_finish.md`, `docs/recording_plan_*.md`, `docs/recognition_test_photos.md`, `docs/TEST_PLAN_26NOV.md` | plans and checklists |
+| `docs/recording_plan_right.md`, `docs/recording_plan_left.md`, `docs/recognition_test_photos.md` | recording checklists (the manifests' `checklist_row` refers to them), recognition test set |
 | `parked_30nov/` | 30 Nov add-ons **not running** (blocker memory, live map during picks, an older "moved" version) + their tests: kept for later, see section 9 |
 
 On the robot, `duplo.ps1 open` copies `tools/` + `scripts/start_duplo.sh` to `~/smolvla/src` (next to the
@@ -166,7 +166,7 @@ End: Ctrl+C on the robot (arm finishes its brick, both go Home), stop the VM.
 - **The VM is a Spot VM with a 4-hour time limit** (found 30 Nov: `preemptible: TRUE`, "Set a time limit: 4 hours",
   provisioning model "permanent"): it stops itself and can be taken back by Google any time; that is the "kicked
   out". Untick the time limit on the Edit page; for no stops at all, make a Standard copy (machine image -> new VM,
-  new IP; the teacher agreed to Standard). Always run training in tmux and resume after a stop.
+  same IP kept: `docs/VM_UPGRADE_30NOV.md`; the teacher agreed to Standard). Always run training in tmux and resume after a stop.
 - **Modal** (`modal/`, `docs/MODAL_30NOV.md`): for Victor to deploy on his account; GPU only while the robot asks.
 
 ---
