@@ -1,0 +1,1058 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DUPLO Sorter</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Newsreader:opsz,wght@6..72,500&family=Plus+Jakarta+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --bg: #141413; --raise: #1C1C1A; --pill: #1E1E1C; --line: #2D2C29; --line2: #3A3935; --hdr-line: #2A2927;
+    --text: #F2F1EC; --dim: #A6A39A; --faint: #6F6C64; --paper: #F5F4F0;
+    --cork: #B98A5B; --red: #F2584A; --yellow: #F7C334; --teal: #34CDB3;
+    --amber: #EAB308; --amber-deep: #D97706;
+    --left: #C2B3F5; --right: #9CC2F5; --ok: #34D399; --bad: #F07A6E;
+    --sans: "Plus Jakarta Sans", system-ui, sans-serif; --serif: Newsreader, Lora, Georgia, serif;
+    --mono: "JetBrains Mono", ui-monospace, Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 14.5px/1.5 var(--sans); -webkit-font-smoothing: antialiased; }
+  button { font: inherit; color: inherit; }
+  button:focus-visible, .mode:focus-visible { outline: 2px solid var(--amber); outline-offset: 2px; }
+  .sheet { max-width: 1360px; margin: 0 auto; padding: 0 28px 36px; }
+
+  /* top: name, one status sentence, chips */
+  .top { display: flex; align-items: center; gap: 18px; min-height: 64px; padding: 10px 0; background: var(--bg);
+         border-bottom: 1px solid var(--hdr-line); flex-wrap: nowrap; }
+  .top h1 { margin: 0; font: 500 25px/1 var(--serif); letter-spacing: -0.02em; white-space: nowrap; }
+  .status { display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1 1 auto; }
+  .status #nowTitle { display: inline-flex; align-items: center; gap: 7px; padding: 4px 11px; border-radius: 999px;
+                      background: rgba(217,119,6,.14); border: 1px solid rgba(234,179,8,.38); color: #F4C46A;
+                      font-weight: 600; font-size: 13px; white-space: nowrap; }
+  .status #nowTitle::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--amber); }
+  .status #nowSub { color: var(--dim); font-size: 13.5px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .chips { margin-left: auto; display: flex; gap: 10px; align-items: center; flex: none; }
+  .telemetry { display: inline-flex; align-items: stretch; background: var(--pill); border: 1px solid var(--line);
+               border-radius: 999px; overflow: hidden; }
+  .chip { display: inline-flex; align-items: center; gap: 7px; font: 12px/1 var(--mono); color: var(--dim); }
+  .telemetry .chip { padding: 7px 12px; }
+  .telemetry .chip + .chip { border-left: 1px solid var(--line); }
+  .dot { width: 7px; height: 7px; border-radius: 50%; background: #5E5B54; }
+  .dot.ok { background: #10B981; box-shadow: 0 0 0 3px rgba(16,185,129,.16); }
+  .dot.warn { background: var(--amber); } .dot.bad { background: var(--bad); }
+  .control-group { display: inline-flex; align-items: center; gap: 10px; padding-left: 10px; border-left: 1px solid var(--hdr-line); }
+  .control-group .chip { font-size: 12px; }
+  .hbtn { padding: 8px 14px; border-radius: 8px; border: 0; background: var(--paper); color: #141413; cursor: pointer;
+          font: 600 13px var(--sans); }
+  .hbtn:hover { background: #FFFFFF; }
+  .hbtn.on { background: transparent; color: var(--ok); box-shadow: inset 0 0 0 1px rgba(52,211,153,.5); }
+  .mock { font: 11.5px/1 var(--mono); color: var(--dim); border: 1px dashed #4A4843; padding: 6px 10px; border-radius: 999px; }
+
+  /* main: table + control rail */
+  .main, .lower { display: grid; grid-template-columns: minmax(0, 2.1fr) minmax(300px, 1fr); }
+  .table-area { padding: 18px 26px 18px 0; position: relative; }
+  .rail { border-left: 1px solid var(--line); padding: 18px 0 18px 26px; }
+  .maphint { font-size: 13px; color: var(--dim); margin-bottom: 4px; }
+  .maphint b { color: var(--amber); font-weight: 600; }
+  svg#map { width: 100%; height: auto; display: block; user-select: none; -webkit-user-select: none; }
+  .cell { fill: #1C1C1A; stroke: #2D2C29; }
+  .cell.left { fill: #1E1D20; } .cell.right { fill: #1B1D20; }
+  .cell-label { fill: #7A776F; font: 500 9.5px var(--mono); letter-spacing: .02em; }
+  .piece { cursor: grab; touch-action: none; }
+  .piece:active { cursor: grabbing; }
+  .piece.dragging { opacity: .25; }
+  .piece.target > rect:first-child { stroke: #fff; stroke-width: 2.4; }
+  /* the brick being picked: a pulsing green outline (27 Nov, user: "make it cooler") */
+  @keyframes pickpulse { 0%,100% { stroke-opacity: 1; stroke-width: 3.2; } 50% { stroke-opacity: .25; stroke-width: 6; } }
+  .piece.picking > rect:first-child { stroke: #22C55E; stroke-width: 3.2; animation: pickpulse 1s ease-in-out infinite; }
+  @media (prefers-reduced-motion: reduce) { .piece.picking > rect:first-child { animation: none; } }
+  .piece.next > rect:first-child { stroke: var(--yellow); stroke-width: 2.4; stroke-dasharray: 5 3; }
+  .pad-hot { stroke: var(--yellow) !important; stroke-width: 3 !important; }
+  .pop { position: absolute; min-width: 200px; background: var(--raise); border: 1px solid var(--line2); border-radius: 8px;
+         padding: 10px 12px; display: none; z-index: 3; }
+  .pop b { display: block; margin-bottom: 4px; font-weight: 500; }
+  .pop .row { color: var(--dim); font-size: 13px; }
+  .pop button { margin-top: 8px; width: 100%; padding: 7px; border-radius: 6px; border: 0; background: var(--yellow);
+                color: #2B2100; font-weight: 500; cursor: pointer; }
+  .sq { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 6px; vertical-align: -1px; }
+
+  /* rail */
+  .rail h2, .cams h2 { font-size: 15px; font-weight: 600; margin: 0 0 6px; }
+  .step { display: flex; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--line); }
+  .num { width: 24px; height: 24px; border-radius: 50%; border: 1.5px solid var(--line2); display: grid; place-items: center;
+         font-size: 12.5px; color: var(--dim); flex: none; }
+  .step.done .num { background: var(--paper); border-color: var(--paper); color: var(--bg); }
+  .num { font-family: var(--mono); }
+  .step-body { flex: 1; min-width: 0; }
+  .step-title { font-weight: 500; margin-bottom: 6px; }
+  .modes { display: grid; gap: 6px; }
+  .mode { text-align: left; padding: 8px 10px; border-radius: 6px; background: transparent; border: 1px solid var(--line2); cursor: pointer; }
+  .mode small { display: block; color: var(--dim); font-size: 12.5px; }
+  .mode.sel { border-color: var(--amber); box-shadow: inset 3px 0 0 var(--amber); }
+  .swatches { display: flex; gap: 6px; margin-top: 6px; }
+  .sw { flex: 1; padding: 4px 0; text-align: center; border-radius: 5px; border: 1px solid var(--line2); cursor: pointer; font-size: 12.5px; }
+  .sw.red { color: var(--red); } .sw.yellow { color: var(--yellow); } .sw.teal { color: var(--teal); }
+  .sw.sel { border-color: currentColor; }
+  .order { display: flex; gap: 6px; margin-top: 6px; }
+  .order .tag { padding: 2px 10px; border-radius: 5px; border: 1px solid var(--line2); cursor: grab; font-size: 12.5px; }
+  textarea.instr { width: 100%; min-height: 54px; resize: vertical; margin-top: 8px; padding: 8px 10px; border-radius: 6px;
+                   border: 1px solid var(--line2); background: var(--raise); color: var(--text); font: 13.5px/1.4 var(--sans); }
+  .presets { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+  .presets button { padding: 4px 9px; border-radius: 5px; border: 1px solid var(--line2); background: transparent; color: var(--dim);
+                    cursor: pointer; font-size: 12.5px; }
+  .presets button:hover { color: var(--text); border-color: var(--dim); }
+  details.adv { margin-top: 8px; color: var(--dim); font-size: 13px; }
+  details.adv select { width: 100%; margin-top: 6px; padding: 6px; border-radius: 6px; background: var(--raise);
+                       color: var(--text); border: 1px solid var(--line2); }
+  .hint { color: var(--faint); font-size: 12.5px; margin-top: 6px; }
+  kbd { font: 11.5px var(--sans); padding: 0 5px; border-radius: 4px; border: 1px solid var(--line2); color: var(--dim); }
+  .big { width: 100%; padding: 11px; border-radius: 7px; border: 0; font-weight: 500; font-size: 15px; cursor: pointer; }
+  .primary { background: var(--amber); color: #1F1600; }
+  .primary:hover:not(:disabled) { background: #F5C518; }
+  .primary:disabled { opacity: 1; background: transparent; color: #8C887E; border: 1px dashed #4A4843 !important; }
+  .primary:disabled::after { content: " (start the session first)"; font-weight: 400; font-size: 12.5px; }
+  .quiet { background: transparent; border: 1px solid var(--line2) !important; }
+  button:disabled { opacity: .4; cursor: not-allowed; }
+  button.locked { opacity: .35; cursor: not-allowed; filter: grayscale(1); }
+  .prio { margin-top: 14px; }
+  .prio .lbl { font-size: 13px; color: var(--dim); }
+  .prio .rule { color: var(--faint); font-size: 12px; margin-top: 4px; }
+  .bricks { display: flex; gap: 8px; margin-top: 6px; }
+  .pbtn { flex: 1; height: 38px; border-radius: 6px; border: 0; color: #fff; font-weight: 500; font-size: 13.5px; cursor: pointer; position: relative; }
+  .pbtn::before { content: ""; position: absolute; left: 10px; top: 5px; width: 8px; height: 8px; border-radius: 50%;
+                  background: rgba(255,255,255,.35); box-shadow: 13px 0 rgba(255,255,255,.35); }
+  .pbtn.red { background: var(--red); } .pbtn.yellow { background: var(--yellow); color: #2B2100; } .pbtn.teal { background: var(--teal); color: #052E27; }
+  .controls { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-top: 12px; }
+  .controls button { padding: 8px 6px; border-radius: 6px; border: 1px solid var(--line2); background: transparent; cursor: pointer; font-size: 13.5px; }
+  .controls .stop { color: var(--bad); }
+  .estop { color: var(--faint); font-size: 12px; margin-top: 8px; }
+
+  /* lower: pick track + queue tray, cameras */
+  .under { border-top: 1px solid var(--line); margin-top: 14px; padding-top: 14px; }
+  .cams.below { border-top: 1px solid var(--line); margin-top: 16px; padding-top: 14px; }
+  .cams.below .camgrid { grid-template-columns: repeat(3, 1fr); }
+  .lower > .left { padding: 16px 26px 16px 0; }
+  .lower > .cams { border-left: 1px solid var(--line); padding: 16px 0 16px 26px; }
+  .stepper { display: grid; grid-template-columns: repeat(8, 1fr); gap: 4px; }
+  .ph { padding: 8px 4px 4px; border-top: 4px solid var(--line2); font-size: 12.5px; color: var(--faint); }
+  .ph.vla-step { border-top-color: #6B5A1E; }
+  .ph.done { color: var(--dim); border-top-color: var(--dim); }
+  .ph.done.vla-step { border-top-color: var(--yellow); }
+  .ph.active { color: var(--text); font-weight: 500; border-top-color: #fff; }
+  .ph.active.vla-step { border-top-color: var(--yellow); }
+  .ph .who { display: block; font-size: 11.5px; font-weight: 400; margin-top: 2px; }
+  .who.vla { color: var(--yellow); } .who.code { color: var(--faint); }
+  .share { margin-top: 10px; display: flex; align-items: center; gap: 10px; color: var(--dim); font-size: 13px; }
+  .bar { flex: 1; height: 6px; border-radius: 3px; background: var(--line2); overflow: hidden; display: flex; }
+  .bar .v { background: var(--yellow); }
+  .queue-head { display: flex; align-items: center; gap: 8px; color: var(--dim); font-size: 13px; margin: 14px 0 6px; flex-wrap: wrap; }
+  .queue-head .sp { flex: 1; }
+  .queue-head button { padding: 3px 10px; border-radius: 5px; border: 1px solid var(--line2); background: transparent; color: var(--dim); cursor: pointer; font-size: 12.5px; }
+  .queue { display: flex; gap: 8px; min-height: 48px; padding: 8px; border-radius: 8px; border: 1.5px dashed var(--line2);
+           flex-wrap: wrap; align-items: center; transition: border-color .15s, background .15s; }
+  .queue.hot { border-color: var(--amber); background: rgba(234,179,8,.06); }
+  .queue .ph-empty { color: var(--faint); font-size: 13px; }
+  .qitem { display: inline-flex; align-items: center; gap: 6px; padding: 5px 8px 5px 10px; border-radius: 6px; background: var(--raise);
+           border: 1px solid var(--line2); cursor: grab; font-size: 13px; user-select: none; animation: popin .22s ease; }
+  .qitem .n { color: var(--amber); font: 500 12px var(--mono); }
+  .qitem .x { border: 0; background: none; color: var(--faint); cursor: pointer; font-size: 15px; padding: 0 2px; }
+  .qitem.over { border-color: var(--amber); }
+  @keyframes popin { from { transform: scale(.7); opacity: 0; } to { transform: none; opacity: 1; } }
+  .camgrid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .camtile { position: relative; cursor: zoom-in; border-radius: 6px; }
+  .camtile.big { grid-column: 1 / -1; }
+  .camtile.live { outline: 2px solid var(--amber); }
+  .cam { aspect-ratio: 4/3; border-radius: 6px; background: #222833; display: grid; place-items: center; color: var(--faint); font-size: 13px; overflow: hidden; }
+  .camlbl { position: absolute; left: 7px; bottom: 6px; font-size: 12px; padding: 1px 7px; border-radius: 4px; background: rgba(23,27,34,.8); }
+  .camtile.live .camlbl::after { content: " (working)"; color: var(--amber); }
+  .cam-note { color: var(--faint); font-size: 12.5px; margin-top: 6px; }
+  .camzoom { position: fixed; inset: 0; background: rgba(0,0,0,.8); display: none; place-items: center; z-index: 70; cursor: zoom-out; }
+  .camzoom .cam { width: min(92vw, 1100px); font-size: 18px; }
+
+  /* bottom: results / commands / events */
+  .bottom { border-top: 1px solid var(--line); padding-top: 14px; }
+  .tabs { display: flex; gap: 24px; border-bottom: 1px solid var(--line); align-items: baseline; }
+  .tabs button { background: none; border: 0; padding: 0 0 10px; font-weight: 500; color: var(--dim); cursor: pointer; }
+  .tabs button.on { color: var(--text); box-shadow: inset 0 -2px var(--amber); }
+  .tabs .score { margin-left: auto; color: var(--dim); font-size: 14px; }
+  .tabs .score b { color: var(--text); font: 500 17px var(--mono); }
+  .panel { display: none; padding-top: 8px; }
+  .panel.on { display: block; }
+  table.res { width: 100%; border-collapse: collapse; font-size: 14px; }
+  .res th { text-align: left; font-weight: 500; color: var(--dim); padding: 8px 6px; }
+  .res td { padding: 8px 6px; border-top: 1px solid var(--line); }
+  .tagok { color: var(--ok); } .tagwarn { color: var(--yellow); }
+  .empty { color: var(--faint); }
+  .metrics { color: var(--dim); font: 12px var(--mono); margin-bottom: 4px; }
+  .cmdlog, .events { font-size: 13.5px; color: var(--dim); max-height: 220px; overflow: auto; }
+  .cmdlog > div, .events > div { padding: 5px 0; border-top: 1px solid var(--line); }
+  .cmdlog .ok { color: var(--ok); } .cmdlog .q { color: var(--yellow); } .cmdlog .no { color: var(--bad); }
+  .events b { color: var(--text); font-weight: 500; }
+
+  /* toasts + confetti */
+  .toasts { position: fixed; right: 22px; bottom: 22px; display: flex; flex-direction: column; gap: 8px; z-index: 60; }
+  .toast { padding: 10px 14px; border-radius: 8px; background: var(--raise); border: 1px solid var(--line2); animation: slidein .3s ease; max-width: 340px; }
+  .toast.good { border-color: #2E5D45; } .toast.vla { border-color: var(--amber); }
+  .toast.err { border-color: #F2584A; background: #2A1412; color: #FFE1DC; }
+  .toast.err b { color: #FFFFFF; font-weight: 600; }
+  @keyframes slidein { from { transform: translateX(30px); opacity: 0; } to { transform: none; opacity: 1; } }
+  #confetti { position: fixed; inset: 0; pointer-events: none; z-index: 40; }
+  .streak { color: var(--yellow); font-weight: 500; }
+  .dragghost { position: fixed; pointer-events: none; z-index: 50; padding: 6px 10px; border-radius: 6px; background: var(--raise);
+               border: 1px solid var(--amber); font-size: 13px; transform: translate(-50%, -130%) rotate(-3deg); white-space: nowrap; }
+
+  @media (max-width: 1200px) { .top { flex-wrap: wrap; } .chips { flex-wrap: wrap; } }
+  @media (max-width: 1000px) {
+    .main, .lower { grid-template-columns: 1fr; }
+    .rail, .lower > .cams { border-left: 0; padding-left: 0; border-top: 1px solid var(--line); }
+    .table-area, .lower > .left { padding-right: 0; }
+  }
+  @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+</style>
+</head>
+<body>
+<div class="sheet">
+  <div class="top">
+    <h1>DUPLO Sorter</h1>
+    <div class="status"><span id="nowTitle">Waiting</span><span id="nowSub">Start the session, then press Start.</span></div>
+    <div class="chips">
+      <span class="mock" title="Fake data: nothing is connected">Mockup, fake data</span>
+      <span class="telemetry">
+        <span class="chip"><span class="dot" id="dSession"></span><span id="tSession">Session: not started</span></span>
+        <span class="chip"><span class="dot ok"></span>Robot</span>
+        <span class="chip"><span class="dot ok"></span>Models</span>
+        <span class="chip"><span class="dot" id="dHand"></span><span id="tHand">Gripper: empty</span></span>
+      </span>
+      <span class="control-group">
+        <span class="chip" id="leaseChip">Control: nobody</span>
+        <button class="hbtn" id="btnClaim" title="Take control of the robot from this browser">Claim control</button>
+      </span>
+    </div>
+  </div>
+
+  <div class="main">
+    <div class="table-area">
+      <div class="maphint" id="maphint"><b>Press and hold a brick</b>, then drop it in the queue (or on the cork pad): the newest drop goes first (#1), the earlier ones move down. Drag a queued brick again to take it off.</div>
+      <svg id="map" viewBox="0 0 560 380" aria-label="The table seen from above"></svg>
+      <div class="pop" id="pop"></div>
+      <div class="under">
+      <div class="queue-head"><span>Pick queue: drop bricks here to choose the order</span><span class="sp"></span>
+        <button id="btnClearQ">Clear queue</button><button id="btnShuffle" title="Mockup only: a new random table">Shuffle table</button></div>
+      <div class="queue" id="queue"><span class="ph-empty">Empty: the robot picks in its own order.</span></div>
+    </div>
+      <div class="cams below">
+        <h2>Cameras</h2>
+        <div class="camgrid">
+          <div class="camtile" data-cam="head"><div class="cam">Head camera</div><span class="camlbl">Head</span></div>
+          <div class="camtile" data-cam="lwrist"><div class="cam">Left wrist</div><span class="camlbl">Left wrist</span></div>
+          <div class="camtile" data-cam="rwrist"><div class="cam">Right wrist</div><span class="camlbl">Right wrist</span></div>
+        </div>
+        <div class="cam-note">Click a picture to make it big.</div>
+      </div>
+    </div>
+
+    <aside class="rail">
+      <h2>Control</h2>
+      <div class="step" id="s1"><div class="num">1</div><div class="step-body">
+        <div class="step-title">Start the session</div>
+        <button class="big quiet" id="btnSession">Start session</button>
+      </div></div>
+      <div class="step" id="s2"><div class="num">2</div><div class="step-body">
+        <div class="step-title">Choose what to do</div>
+        <div class="modes">
+          <button class="mode sel" data-mode="clear">Clear the table<small>Pick every brick until the table is empty</small></button>
+          <button class="mode" data-mode="one">One colour<small>All bricks of one colour</small>
+            <div class="swatches"><span class="sw red" data-c="red">Red</span><span class="sw yellow" data-c="yellow">Yellow</span><span class="sw teal" data-c="teal">Teal</span></div>
+          </button>
+          <button class="mode" data-mode="order">Colour order<small>One of each, in this order (drag to reorder)</small>
+            <div class="order" id="order"><span class="tag" draggable="true">red</span><span class="tag" draggable="true">yellow</span><span class="tag" draggable="true">teal</span></div>
+          </button>
+        </div>
+        <textarea class="instr" id="instr" placeholder="Or type it: pick up the red then the yellow"></textarea>
+        <div class="presets">
+          <button data-preset="Pick up the yellow block and put it on the pad.">Single block: yellow</button>
+          <button data-preset="Pick up the red block and put it on the pad.">Single block: red</button>
+          <button data-preset="Pick up the red, yellow and teal blocks in this order and put them on the pad.">Three-block preset</button>
+          <button data-preset="CLEAR">Clear the table</button>
+        </div>
+        <details class="adv"><summary>Test scenes</summary>
+          <select id="scene">
+            <option value="scene_clear_table">Normal table (clear / colours)</option>
+            <option value="scene_1_standard">Standard: one of each colour, in order</option>
+            <option value="scene_2_mixed_distance">Mixed distance (nearest first)</option>
+            <option value="scene_3_empty_grasp_recovery">Empty-grasp recovery test</option>
+            <option value="scene_ambiguous_duplicate">Fault test: two bricks of one colour</option>
+          </select>
+        </details>
+      </div></div>
+      <div class="step" id="s3"><div class="num">3</div><div class="step-body">
+        <div class="step-title">Go</div>
+        <button class="big primary" id="btnStart" disabled>Start</button>
+      </div></div>
+      <div class="prio"><div class="lbl">Next colour</div>
+        <div class="bricks"><button class="pbtn red" data-p="red">Red</button><button class="pbtn yellow" data-p="yellow">Yellow</button><button class="pbtn teal" data-p="teal">Teal</button></div>
+        <div class="rule">Takes effect before the next grip, or after the brick being held is placed.</div>
+      </div>
+      <div class="controls">
+        <button id="btnPause">Pause</button><button id="btnResume">Resume</button><button id="btnCancel" class="stop">Cancel</button>
+        <button id="btnHome">Home</button><button id="btnClose">Close session</button>
+      </div>
+      <div class="estop">These buttons don't replace the e-stop. <kbd>Space</kbd> pauses and resumes.</div>
+    </aside>
+  </div>
+
+  <div class="bottom">
+    <div class="tabs">
+      <button class="on" data-tab="results">Results</button><button data-tab="commands">Commands</button><button data-tab="events">Events</button>
+      <span class="score"><b id="score">0 / 0</b> placed</span>
+    </div>
+    <div class="panel on" id="tab-results">
+      <div class="metrics" id="metrics">Time 0 s, interventions 0</div>
+      <table class="res">
+        <thead><tr><th>#</th><th>Brick</th><th>Arm</th><th>Closed by</th><th>Off centre</th><th>Result</th></tr></thead>
+        <tbody id="resBody"><tr><td colspan="6" class="empty">No picks yet.</td></tr></tbody>
+      </table>
+    </div>
+    <div class="panel" id="tab-commands"><div class="cmdlog" id="cmdlog"><span class="empty">No commands yet.</span></div></div>
+    <div class="panel" id="tab-events"><div class="events" id="events"></div></div>
+  </div>
+</div>
+
+<div class="camzoom" id="camzoom"><div class="cam" id="camzoomImg"></div></div>
+<div class="toasts" id="toasts" aria-live="polite"></div>
+<canvas id="confetti"></canvas>
+<script>
+
+// ================= MOCKUP: fake data, nothing is connected =================
+// Layout from duplo_recognize CELLS: rows L1 L2 L3 | M1 | R1 R2 R3 (top = far from the robot); pad above the middle.
+const GRID = [["L1","L2","L3","M1","R1","R2","R3"],["L4","L5","L6","M2","R4","R5","R6"],["L7","L8","L9","M3","R7","R8","R9"]];
+const ALL_CELLS = GRID.flat();
+const COLOUR = { red: "#F2584A", yellow: "#F7C334", teal: "#34CDB3" };
+const STUDS = { "2x4": [4, 2], "2x2": [2, 2], "1x2": [2, 1], plate: [2, 2] };
+const SIZE = { "2x4": [44, 22], "2x2": [24, 24], "1x2": [22, 12], plate: [24, 24] };
+let pieces = [
+  { id: "yellow_2x4_R1", colour: "yellow", shape: "2x4", cell: "R1", angle: 45 },
+  { id: "teal_1x2_R8",   colour: "teal",   shape: "1x2", cell: "R8", angle: 0 },
+  { id: "red_plate_L5",  colour: "red",    shape: "plate", cell: "L5", angle: 0 },
+  { id: "red_2x2_L9",    colour: "red",    shape: "2x2", cell: "L9", angle: 0 },
+  { id: "teal_2x2_M2",   colour: "teal",   shape: "2x2", cell: "M2", angle: 0 },
+];
+const PHASES = [
+  ["Look", "code"], ["Fly to hover", "code"], ["Line up + descend", "code"], ["Close", "vla"],
+  ["Lift", "code"], ["Carry", "vla"], ["Set down", "vla"], ["Check pad", "code"],
+];
+const state = { session: false, running: false, paused: false, cancel: false, mode: "clear", colour: null,
+                target: null, queue: [], picks: [], holding: null, streak: 0 };
+
+// ================= table map =================
+const svg = document.getElementById("map");
+const CW = 64, CH = 64, X0 = 40, Y0 = 130;
+function cellXY(cell) {
+  for (let r = 0; r < 3; r++) { const c = GRID[r].indexOf(cell); if (c >= 0) return [X0 + c * (CW + 4) + (c >= 3 ? 8 : 0) + (c >= 4 ? 8 : 0), Y0 + r * (CH + 4)]; }
+  return null;
+}
+function cellCentre(cell) { const [x, y] = cellXY(cell); return [x + CW / 2, y + CH / 2 + 4]; }
+const MID_X = X0 + 3 * (CW + 4) + 8 + CW / 2;
+const PAD = { x: MID_X - 50, y: 18, w: 100, h: 90 };
+const BOTTOM = Y0 + 3 * (CH + 4);
+const REST = { left: [X0 + 70, BOTTOM + 8], right: [X0 + 7 * (CW + 4) - 50, BOTTOM + 8] };
+const grip = { left: [...REST.left], right: [...REST.right] };
+function armOf(cell) { return cell[0] === "R" ? "right" : "left"; }
+function padSpot(n) { return [PAD.x + 24 + (n % 3) * 26, PAD.y + 40 + Math.floor(n / 3) * 26]; }
+let padHot = false;
+
+function pieceSVG(p, cx, cy, scale, extraCls = "") {
+  const [w, h] = SIZE[p.shape];
+  const qi = state.queue.indexOf(p.id);
+  const cls = ["piece", p.id === state.target ? "target" : "", qi === 0 ? "next" : "", p.picking ? "picking" : "", extraCls].join(" ");
+  const plate = p.shape === "plate" ? `<rect x="${-w/2+4}" y="${-h/2+4}" width="${w-8}" height="${h-8}" rx="2" fill="none" stroke="rgba(255,255,255,.35)"/>` : "";
+  const badge = qi >= 0 && !p.placed ? `<g transform="rotate(${p.angle})"><circle cx="${w/2}" cy="${-h/2}" r="8" fill="#F5B800"/><text x="${w/2}" y="${-h/2+3.5}" text-anchor="middle" font-size="10" font-weight="600" fill="#2B2100">${qi + 1}</text></g>` : "";
+  const [nx, ny] = STUDS[p.shape]; let studs = "";
+  if (p.shape !== "plate") for (let i = 0; i < nx; i++) for (let j = 0; j < ny; j++)
+    studs += `<circle cx="${-w/2 + w / nx * (i + .5)}" cy="${-h/2 + h / ny * (j + .5)}" r="${Math.min(w / nx, h / ny) * .3}" fill="rgba(255,255,255,.3)"/>`;
+  return `<g class="${cls}" data-id="${p.id}" transform="translate(${cx},${cy}) rotate(${-p.angle}) scale(${scale})">
+    <rect x="${-w/2}" y="${-h/2}" width="${w}" height="${h}" rx="3" fill="${COLOUR[p.colour]}" stroke="rgba(0,0,0,.35)"/>${studs}${plate}${badge}</g>`;
+}
+function gripperSVG(arm) {
+  const [x, y] = grip[arm], col = arm === "left" ? "#B5A4F2" : "#8CB6F2";
+  const open = state.holding && armOf(state.holding.cell) === arm ? 7 : 12;
+  return `<g transform="translate(${x},${y})" opacity=".95">
+    <circle r="15" fill="${col}" fill-opacity=".12" stroke="${col}" stroke-opacity=".5"/>
+    <rect x="${-open - 3}" y="-10" width="4" height="20" rx="2" fill="${col}"/>
+    <rect x="${open - 1}" y="-10" width="4" height="20" rx="2" fill="${col}"/>
+    <rect x="${-open - 3}" y="-12" width="${2 * open + 6}" height="4" rx="2" fill="${col}"/></g>`;
+}
+function draw() {
+  let s = `<rect id="padRect" class="${padHot ? "pad-hot" : ""}" x="${PAD.x}" y="${PAD.y}" width="${PAD.w}" height="${PAD.h}" rx="8" fill="#B98A5B" stroke="#8A6440"/>
+           <text x="${PAD.x + PAD.w / 2}" y="${PAD.y + 14}" text-anchor="middle" fill="#4A3018" font-size="11">Cork pad</text>`;
+  for (const cell of ALL_CELLS) {
+    const [x, y] = cellXY(cell);
+    s += `<rect class="cell ${armOf(cell)}" x="${x}" y="${y}" width="${CW}" height="${CH}" rx="8"/>
+          <text class="cell-label" x="${x + 6}" y="${y + 12}">${cell}</text>`;
+  }
+  s += `<text x="${X0}" y="${BOTTOM + 34}" fill="#B5A4F2" font-size="12">Left arm</text>
+        <text x="${X0 + 7 * (CW + 4) + 12}" y="${BOTTOM + 34}" fill="#8CB6F2" font-size="12" text-anchor="end">Right arm</text>
+        <text x="${MID_X}" y="${BOTTOM + 34}" fill="#6B7482" font-size="11" text-anchor="middle">Robot</text>`;
+  let padN = 0;
+  for (const p of pieces) {
+    if (state.holding && state.holding.id === p.id) continue;
+    if (p.placed) { const [cx, cy] = padSpot(padN++); s += pieceSVG(p, cx, cy, 0.45); }
+    else { const [cx, cy] = cellCentre(p.cell); s += pieceSVG(p, cx, cy, 1, drag && drag.id === p.id && drag.moved ? "dragging" : ""); }
+  }
+  // gripper icons removed (user 25 Nov); the carried brick still moves with the hidden gripper position
+  if (state.holding) { const [x, y] = grip[armOf(state.holding.cell)]; s += pieceSVG(state.holding, x, y + 2, 0.7); }
+  if (s !== svg._lastHtml) { svg.innerHTML = s; svg._lastHtml = s; }   // redraw only on a real change
+}
+
+// ================= drag & drop: pieces -> queue / pad =================
+const queueEl = document.getElementById("queue");
+let drag = null, ghost = null;
+svg.addEventListener("pointerdown", e => {
+  const g = e.target.closest(".piece"); if (!g) return;
+  const p = pieces.find(q => q.id === g.dataset.id);
+  if (!p || p.placed || p.id === state.target) return;
+  e.preventDefault();
+  drag = { id: p.id, x: e.clientX, y: e.clientY, moved: false };
+  svg.setPointerCapture(e.pointerId);
+});
+svg.addEventListener("pointermove", e => {
+  if (!drag) return;
+  if (!drag.moved && Math.hypot(e.clientX - drag.x, e.clientY - drag.y) < 6) return;
+  if (!drag.moved) {
+    drag.moved = true; hidePop();
+    const p = pieces.find(q => q.id === drag.id);
+    ghost = document.createElement("div"); ghost.className = "dragghost";
+    ghost.innerHTML = `<span class="sq" style="background:${COLOUR[p.colour]}"></span>${p.colour} ${p.shape} in ${p.cell}`;
+    document.body.appendChild(ghost); draw();
+  }
+  ghost.style.left = e.clientX + "px"; ghost.style.top = e.clientY + "px";
+  const over = dropTarget(e);
+  queueEl.classList.toggle("hot", over === "queue");
+  if (padHot !== (over === "pad")) { padHot = over === "pad"; draw(); }
+});
+svg.addEventListener("pointerup", e => {
+  if (!drag) return;
+  const d = drag; drag = null;
+  if (!d.moved) { showPop(e, d.id); return; }
+  const over = dropTarget(e);
+  ghost.remove(); ghost = null; queueEl.classList.remove("hot"); padHot = false;
+  document.getElementById("maphint").style.display = "none";
+  if (over === "queue" || over === "pad") addToQueue(d.id, false);
+  draw();
+});
+svg.addEventListener("pointercancel", () => { if (ghost) ghost.remove(); ghost = null; drag = null; padHot = false; queueEl.classList.remove("hot"); draw(); });
+function dropTarget(e) {
+  const q = queueEl.getBoundingClientRect();
+  if (e.clientX >= q.left && e.clientX <= q.right && e.clientY >= q.top && e.clientY <= q.bottom) return "queue";
+  const pr = document.getElementById("padRect"); if (!pr) return null;
+  const r = pr.getBoundingClientRect();
+  if (e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom) return "pad";
+  return null;
+}
+const qSeen = {};          // queue id -> {piece, t}: last time the map showed it
+function addToQueue(id, first) {
+  const p = pieces.find(q => q.id === id);
+  if (!first && state.queue.includes(id)) {             // dragged again: off the queue (26 Nov, user)
+    state.queue = state.queue.filter(x => x !== id);
+    toast(`➖ ${p.colour} ${p.shape} taken off the queue`);
+    ev("PRIORITY_REMOVED", id);
+    renderQueue(); draw(); return;
+  }
+  state.queue = state.queue.filter(x => x !== id);
+  // 1 Dec (user): a newly dropped brick goes FIRST, the old #1 becomes #2. Exception: while the arm is already
+  // picking the current #1, the new brick goes right after it (moving it to the very front would switch the
+  // running pick mid-way). NEW_GOES_FIRST = false = the old order (append to the end).
+  const NEW_GOES_FIRST = true;
+  if (first) state.queue.unshift(id);
+  else if (!NEW_GOES_FIRST) state.queue.push(id);
+  else state.queue.splice(state.queue.length && state.queue[0] === state.target ? 1 : 0, 0, id);
+  const pos = state.queue.indexOf(id) + 1;
+  toast(first ? `⏭ ${p.colour} ${p.shape} goes <b>next</b>`
+    : pos === 1 ? `⏭ ${p.colour} ${p.shape} is now <b>#1</b>; the others move down`
+    : `➕ ${p.colour} ${p.shape} is #${pos} (right after the brick being picked now)`);
+  ev("PRIORITY_QUEUED", `${id} -> position ${state.queue.indexOf(id) + 1}`);
+  renderQueue(); draw();
+}
+function renderQueue() {
+  // a queued brick stays queued while the map misses it for a moment; it leaves once placed or gone 6 s
+  const now = Date.now();
+  state.queue = state.queue.filter(id => {
+    const p = pieces.find(q => q.id === id);
+    if (p) { qSeen[id] = { piece: p, t: now }; return !p.placed; }
+    return qSeen[id] && now - qSeen[id].t < 6000;
+  });
+  // redraw only when the queue really changed (27 Nov: it was rebuilt twice a second and blinked)
+  const html = !state.queue.length ? `<span class="ph-empty">Empty: the robot picks in its own order.</span>`
+    : state.queue.map((id, i) => {
+        const p = pieces.find(q => q.id === id) || qSeen[id].piece;
+        return `<span class="qitem" draggable="true" data-id="${id}"><span class="n">${i + 1}</span>
+      <span class="sq" style="background:${COLOUR[p.colour]}"></span>${p.colour} ${p.shape} in ${p.cell}
+      <button class="x" title="Remove" data-x="${id}">×</button></span>`;
+      }).join("");
+  if (html !== queueEl._lastHtml) { queueEl.innerHTML = html; queueEl._lastHtml = html; }
+}
+// reorder inside the queue (HTML drag & drop)
+let qDrag = null;
+queueEl.addEventListener("dragstart", e => { const it = e.target.closest(".qitem"); if (it) { qDrag = it.dataset.id; e.dataTransfer.effectAllowed = "move"; } });
+queueEl.addEventListener("dragover", e => { e.preventDefault(); queueEl.querySelectorAll(".qitem").forEach(x => x.classList.toggle("over", x === e.target.closest(".qitem"))); });
+queueEl.addEventListener("drop", e => {
+  e.preventDefault(); const it = e.target.closest(".qitem");
+  if (qDrag && it && it.dataset.id !== qDrag) {
+    const to = state.queue.indexOf(it.dataset.id);
+    state.queue = state.queue.filter(x => x !== qDrag); state.queue.splice(to, 0, qDrag);
+    ev("PRIORITY_REORDERED", state.queue.join(", "));
+  }
+  qDrag = null; renderQueue(); draw();
+});
+queueEl.addEventListener("click", e => { const x = e.target.dataset.x; if (x) { state.queue = state.queue.filter(i => i !== x); renderQueue(); draw(); } });
+document.getElementById("btnClearQ").onclick = () => { state.queue = []; renderQueue(); draw(); };
+
+// ================= click popover =================
+const pop = document.getElementById("pop");
+function showPop(e, id) {
+  const p = pieces.find(q => q.id === id); if (!p || p.placed) return;
+  const wrap = svg.parentElement.getBoundingClientRect();
+  pop.style.left = (e.clientX - wrap.left + 12) + "px"; pop.style.top = (e.clientY - wrap.top + 12) + "px";
+  pop.innerHTML = `<b><span class="sq" style="background:${COLOUR[p.colour]}"></span>${p.colour} ${p.shape}</b>
+    <div class="row">Cell ${p.cell}, ${p.angle}°, ${armOf(p.cell)} arm</div>
+    <button id="popNext">Pick this next</button>`;
+  pop.style.display = "block";
+  document.getElementById("popNext").onclick = ev2 => { ev2.stopPropagation(); addToQueue(id, true); hidePop(); };
+}
+function hidePop() { pop.style.display = "none"; }
+document.addEventListener("pointerdown", e => { if (!pop.contains(e.target) && !e.target.closest(".piece")) hidePop(); });
+
+// ================= task setup =================
+document.querySelectorAll(".mode").forEach(b => b.addEventListener("click", () => {
+  document.querySelectorAll(".mode").forEach(x => x.classList.remove("sel")); b.classList.add("sel"); state.mode = b.dataset.mode;
+}));
+document.querySelectorAll(".sw").forEach(sw => sw.addEventListener("click", () => {
+  document.querySelectorAll(".sw").forEach(x => x.classList.remove("sel")); sw.classList.add("sel"); state.colour = sw.dataset.c;
+}));
+let dragTag = null;
+document.querySelectorAll(".order .tag").forEach(t => {
+  t.addEventListener("dragstart", () => dragTag = t);
+  t.addEventListener("dragover", e => e.preventDefault());
+  t.addEventListener("drop", e => { e.preventDefault(); if (dragTag && dragTag !== t) t.parentNode.insertBefore(dragTag, t); });
+});
+document.getElementById("btnSession").onclick = () => {
+  if (!owner) document.getElementById("btnClaim").click();       // his panel: starting a session makes you the owner
+  cmd("START_SESSION", "APPLIED", document.getElementById("scene").value);
+  state.session = true; document.getElementById("s1").classList.add("done");
+  const b = document.getElementById("btnSession"); b.textContent = "Session started ✓"; b.disabled = true;
+  document.getElementById("btnStart").disabled = false; setChip("dSession", "tSession", "ok", "Session: ready");
+  ev("SESSION_READY"); toast("👋 Session started. Choose a task and press Start.");
+};
+document.getElementById("btnStart").onclick = () => {
+  if (state.running || !needOwner("START_BATCH")) return;
+  const text = document.getElementById("instr").value.trim();
+  if (text) {
+    const parsed = parseInstruction(text);
+    if (!parsed) { cmd("START_BATCH", "REJECTED", "no colour found in the instruction"); toast("🤔 No colour found in that. Try: pick up the red then the yellow"); return; }
+    state.typed = parsed.mode === "typed" ? parsed.order : null;
+    cmd("START_BATCH", "APPLIED", parsed.mode === "clear" ? "clear the table" : `order: ${parsed.order.join(" → ")}`);
+  } else { state.typed = null; cmd("START_BATCH", "APPLIED", { clear: "clear the table", one: `all ${state.colour || "?"}`, order: "colour order" }[state.mode]); }
+  run();
+};
+document.getElementById("btnPause").onclick = () => { if (state.running && needOwner("PAUSE")) { cmd("PAUSE"); setPaused(true); } };
+document.getElementById("btnResume").onclick = () => { if (state.running && needOwner("RESUME")) { cmd("RESUME", "APPLIED", "re-observe"); setPaused(false); } };
+document.getElementById("btnCancel").onclick = () => { if (state.running && needOwner("CANCEL_BATCH")) { cmd("CANCEL_BATCH"); state.cancel = true; state.paused = false; } };
+document.getElementById("btnHome").onclick = () => {
+  if (!needOwner("RETURN_HOME")) return;
+  if (state.running || state.holding) { cmd("RETURN_HOME", "REJECTED", "only when idle with an empty gripper"); toast("🏠 Home only works when idle and the gripper is empty"); return; }
+  cmd("RETURN_HOME"); tweenAll(REST); setNow("Going Home", "Both arms return to Home."); ev("RETURNED_HOME_MANUAL");
+};
+document.getElementById("btnClose").onclick = () => { if (needOwner("CLOSE_SESSION")) { cmd("CLOSE_SESSION"); setTimeout(() => location.reload(), 500); } };
+document.getElementById("btnShuffle").onclick = shuffle;
+document.addEventListener("keydown", e => {
+  if (e.code === "Space" && !["TEXTAREA", "INPUT"].includes(document.activeElement.tagName)) {
+    e.preventDefault(); if (state.running && needOwner(state.paused ? "RESUME" : "PAUSE")) { cmd(state.paused ? "RESUME" : "PAUSE"); setPaused(!state.paused); }
+  }
+});
+function setPaused(v) {
+  state.paused = v; setChip("dSession", "tSession", v ? "warn" : "ok", v ? "Session: paused" : "Session: running");
+  toast(v ? "⏸ Paused: the arm stops before the next grip" : "▶ Resumed"); ev(v ? "PAUSE" : "RESUME");
+}
+function midPickAlert(colour) {
+  // same notification as the other errors (e.g. Home refused), in red
+  toast(`<b>The arm already has a brick in its gripper.</b> ${colour ? "The " + colour + " brick" : "Your change"} will be picked next, right after this one is placed.`, "err");
+}
+function setChip(d, t, cls, txt) { document.getElementById(d).className = "dot " + cls; document.getElementById(t).textContent = txt; }
+function setNow(t, s) { document.getElementById("nowTitle").textContent = t; document.getElementById("nowSub").innerHTML = s; }
+let evN = 0, t0 = null;
+function ev(kind, detail = "") {
+  const t = new Date().toTimeString().slice(0, 8);
+  document.getElementById("events").insertAdjacentHTML("afterbegin", `<div class="ev">#${++evN} ${t} <b>${kind}</b> ${detail}</div>`);
+  if (t0) document.getElementById("metrics").textContent = `Time ${Math.round((Date.now() - t0) / 1000)} s, interventions 0`;
+}
+function toast(html, kind = "") {
+  const el = document.createElement("div"); el.className = "toast " + kind; el.innerHTML = html;
+  document.getElementById("toasts").appendChild(el);
+  setTimeout(() => { el.style.transition = "opacity .4s"; el.style.opacity = 0; setTimeout(() => el.remove(), 400); },
+             kind === "err" ? 6000 : 2600);
+}
+
+// ================= his commands (mockup: logged and acted on locally) =================
+let cmdN = 0, owner = false;
+function cmd(type, status = "APPLIED", detail = "") {
+  const el = document.getElementById("cmdlog");
+  if (!cmdN) el.innerHTML = "";
+  const cls = status === "APPLIED" ? "ok" : status.startsWith("QUEUED") ? "q" : "no";
+  el.insertAdjacentHTML("afterbegin", `<div>c${++cmdN} ${type} <span class="${cls}">${status}</span> ${detail}</div>`);
+}
+function needOwner(type) {
+  if (owner) return true;
+  cmd(type, "REJECTED", "claim control first"); toast("🔒 Press <b>Claim control</b> first"); return false;
+}
+document.getElementById("btnClaim").onclick = () => {
+  owner = true; const c = document.getElementById("leaseChip");
+  c.innerHTML = `<span class="dot ok"></span>Control: you`; document.getElementById("btnClaim").classList.add("on");
+  document.getElementById("btnClaim").textContent = "In control ✓"; cmd("CLAIM_CONTROL"); ev("CONTROL_CLAIMED");
+};
+document.querySelectorAll(".presets button").forEach(b => b.addEventListener("click", () => {
+  if (b.dataset.preset === "CLEAR") { document.querySelector('.mode[data-mode="clear"]').click(); document.getElementById("instr").value = ""; }
+  else document.getElementById("instr").value = b.dataset.preset;
+  toast("📝 Instruction filled in. Press Start.");
+}));
+function parseInstruction(text) {          // like his task_parser: colours in the order written; "clear" = clear the table
+  const t = text.toLowerCase();
+  if (/clear|empty|everything|all pieces/.test(t)) return { mode: "clear" };
+  const found = [...t.matchAll(/red|yellow|teal|blue/g)].map(m => m[0] === "blue" ? "teal" : m[0]);
+  const order = [...new Set(found)];
+  return order.length ? { mode: "typed", order } : null;
+}
+document.querySelectorAll(".pbtn").forEach(b => b.addEventListener("click", () => {
+  if (!state.running) { toast("Start a batch first"); return; }
+  if (!needOwner("UPDATE_PRIORITY")) return;
+  const c = b.dataset.p, p = pieces.find(q => !q.placed && q.colour === c && q.id !== (state.holding && state.holding.id));
+  if (!p) { cmd("UPDATE_PRIORITY", "REJECTED", `no ${c} piece left`); toast(`No ${c} piece left`); return; }
+  addToQueue(p.id, true);
+  cmd("UPDATE_PRIORITY", state.holding ? "QUEUED (after this place)" : "APPLIED", `next = ${c}`);
+  if (state.holding) midPickAlert(c); else toast(`Switching to the ${c} brick before the grip`);
+}));
+
+// ================= stepper =================
+const stepper = document.getElementById("stepper");
+function drawStepper(active) {
+  if (!stepper) return;                       // the pick track was removed from the page
+  stepper.innerHTML = PHASES.map(([t, who], i) =>
+    `<div class="ph ${who === "vla" ? "vla-step" : ""} ${i < active ? "done" : ""} ${i === active ? "active" : ""}">${t}
+     <span class="who ${who}">${who === "vla" ? "VLA" : "code"}</span></div>`).join("");
+}
+drawStepper(-1);
+
+// ================= cameras =================
+const camZoom = document.getElementById("camzoom");
+document.querySelectorAll(".camtile").forEach(t => t.addEventListener("click", () => {
+  document.getElementById("camzoomImg").innerHTML = t.querySelector(".cam").innerHTML; camZoom.style.display = "grid";
+}));
+camZoom.addEventListener("click", () => camZoom.style.display = "none");
+document.addEventListener("keydown", e => { if (e.key === "Escape") camZoom.style.display = "none"; });
+function liveCam(arm) {
+  document.querySelectorAll(".camtile").forEach(t => t.classList.toggle("live",
+    arm ? t.dataset.cam === (arm === "left" ? "lwrist" : "rwrist") : false));
+}
+
+// ================= animation helpers =================
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+async function waitPause() { while (state.paused) await sleep(150); }
+function tween(arm, to, ms) {
+  const from = [...grip[arm]], t0 = performance.now();
+  return new Promise(res => {
+    function step(now) {
+      const u = Math.min(1, (now - t0) / ms), w = 0.5 - 0.5 * Math.cos(Math.PI * u);   // cosine ease, like the teacher's moves
+      grip[arm] = [from[0] + w * (to[0] - from[0]), from[1] + w * (to[1] - from[1])];
+      draw(); u < 1 ? requestAnimationFrame(step) : res();
+    }
+    requestAnimationFrame(step);
+  });
+}
+function tweenAll(rest) { return Promise.all(["left", "right"].map(a => tween(a, rest[a], 900))); }
+
+// ================= fake run =================
+function nextPiece() {
+  const left = pieces.filter(p => !p.placed);
+  renderQueue();
+  if (state.queue.length) return left.find(p => p.id === state.queue[0]);
+  if (state.typed) {
+    const done = new Set(state.picks.map(k => k.colour));
+    const c = state.typed.find(c => !done.has(c)); return c ? left.find(p => p.colour === c) : null;
+  }
+  if (state.mode === "one" && state.colour) return left.find(p => p.colour === state.colour);
+  if (state.mode === "order") {
+    const order = [...document.querySelectorAll("#order .tag")].map(t => t.textContent);
+    const done = new Set(state.picks.map(k => k.colour));
+    const c = order.find(c => !done.has(c)); return c ? left.find(p => p.colour === c) : null;
+  }
+  return left[0];
+}
+async function run() {
+  state.running = true; state.cancel = false; state.picks = []; document.getElementById("s2").classList.add("done");
+  t0 = Date.now(); ev("BATCH_STARTED", { clear: "clear the table", one: `all ${state.colour || "?"}`, order: "colour order" }[state.mode]);
+  setChip("dSession", "tSession", "ok", "Session: running");
+  let p, armBefore = null;
+  while (!state.cancel && (p = nextPiece())) {
+    state.queue = state.queue.filter(x => x !== p.id); renderQueue();
+    state.target = p.id; draw(); ev("OBJECT_SELECTED", p.id);
+    const arm = armOf(p.cell), other = arm === "left" ? "right" : "left";
+    if (armBefore && armBefore !== arm) { setNow("Switching arms", "Both arms go Home first."); await tween(armBefore, REST[armBefore], 800); }
+    armBefore = arm;
+    liveCam(arm);
+    const byModel = Math.random() < 0.85, off = (Math.random() * 4 + 0.5).toFixed(1);
+    for (let i = 0; i < PHASES.length; i++) {
+      await waitPause(); if (state.cancel && !state.holding) break;
+      drawStepper(i);
+      const who = PHASES[i][1] === "vla" ? "the model" : "code";
+      setNow(`Picking the ${p.colour} ${p.shape} in ${p.cell}`, `${arm} arm, ${PHASES[i][0].toLowerCase()} (${i === 3 && !byModel ? "code, model was slow" : who})`);
+      const [cx, cy] = cellCentre(p.cell);
+      if (i === 1) await tween(arm, [cx, cy - 26], 900);                       // fly to the hover above the cell
+      else if (i === 2) await tween(arm, [cx, cy], 600);                       // curved line-up + descent
+      else if (i === 3) { await sleep(400); state.holding = p; draw(); setChip("dHand", "tHand", "ok", "Gripper: holding");
+                          if (byModel) toast("✨ The model closed the gripper by itself", "vla"); }
+      else if (i === 4) await tween(arm, [cx, cy - 30], 500);                  // straight lift to the carry height
+      else if (i === 5) await tween(arm, [MID_X + (arm === "left" ? -14 : 14), PAD.y + 55], 1100);   // the model carries
+      else if (i === 6) { await sleep(400); state.holding = null; p.placed = true; draw(); setChip("dHand", "tHand", "", "Gripper: empty"); }
+      else await sleep(500);
+    }
+    if (!p.placed) break;
+    state.target = null;
+    state.streak = byModel ? state.streak + 1 : 0;
+    state.picks.push({ n: state.picks.length + 1, colour: p.colour, shape: p.shape, cell: p.cell, arm, by: byModel ? "model" : "code", off });
+    drawResults(); draw(); ev("PLACED_CONFIRMED", p.id);
+    toast(`✅ Placed ${p.colour} ${p.shape}${state.streak >= 2 ? `, <span class="streak">🔥 ${state.streak} in a row by the model</span>` : ""}`, "good");
+  }
+  drawStepper(state.cancel ? -1 : PHASES.length);
+  const clear = pieces.every(q => q.placed);
+  if (state.cancel) { setNow("Cancelled", "Stopped before the next grip."); ev("BATCH_CANCELLED"); }
+  else if (clear) { setNow("Table clear 🎉", "All pieces are on the pad. Both arms go Home."); ev("BATCH_FINISHED", "table cleared"); confetti(); await tweenAll(REST); }
+  else { setNow("Done", "Nothing left for this task."); ev("BATCH_FINISHED"); await tweenAll(REST); }
+  setChip("dSession", "tSession", "ok", "Session: ready"); liveCam(null);
+  state.running = false;
+}
+function drawResults() {
+  document.getElementById("resBody").innerHTML = state.picks.map(k => `<tr><td>${k.n}</td>
+    <td><span class="sq" style="background:${COLOUR[k.colour]}"></span>${k.colour} ${k.shape} in ${k.cell}</td>
+    <td style="color:${k.arm === "left" ? "var(--left)" : "var(--right)"}">${k.arm}</td>
+    <td class="${k.by === "model" ? "tagok" : "tagwarn"}">${k.by}</td><td>${k.off} mm</td><td class="tagok">placed</td></tr>`).join("");
+  document.getElementById("score").textContent = `${state.picks.length} / ${pieces.length}`;
+  const vla = state.picks.filter(k => k.by === "model").length;
+  const shareEl = document.getElementById("shareTxt");
+  if (shareEl) shareEl.textContent = `model closed ${vla} of ${state.picks.length}, VLA about 30% of each pick`;
+}
+
+// ================= mockup only: shuffle the table =================
+function shuffle() {
+  if (state.running) { toast("Wait until the batch is done"); return; }
+  const shapes = [["yellow", "2x4"], ["yellow", "2x2"], ["teal", "1x2"], ["teal", "2x2"], ["teal", "2x4"], ["red", "2x2"], ["red", "plate"]];
+  const cells = [...ALL_CELLS].sort(() => Math.random() - 0.5);
+  const n = 3 + Math.floor(Math.random() * 4);
+  pieces = shapes.sort(() => Math.random() - 0.5).slice(0, n).map(([c, s], i) => {
+    const angle = s === "2x4" || s === "1x2" ? [0, 45, 90][Math.floor(Math.random() * 3)] : 0;
+    return { id: `${c}_${s}_${cells[i]}`, colour: c, shape: s, cell: cells[i], angle };
+  });
+  state.queue = []; state.picks = []; renderQueue(); drawResults(); document.getElementById("score").textContent = `0 / ${pieces.length}`;
+  document.getElementById("resBody").innerHTML = `<tr><td colspan="6" class="empty">No picks yet.</td></tr>`;
+  tweenAll(REST); draw(); toast(`🎲 New table: ${n} pieces`);
+}
+
+// ================= confetti =================
+function confetti() {
+  const c = document.getElementById("confetti"), ctx = c.getContext("2d");
+  c.width = innerWidth; c.height = innerHeight;
+  const cols = ["#ef4444", "#facc15", "#2dd4bf", "#a78bfa", "#60a5fa"];
+  const bits = Array.from({ length: 160 }, () => ({ x: innerWidth / 2, y: innerHeight / 3, vx: (Math.random() - .5) * 14,
+    vy: Math.random() * -12 - 2, r: Math.random() * 6 + 3, c: cols[Math.floor(Math.random() * cols.length)], a: Math.random() * 6 }));
+  let f = 0;
+  (function frame() {
+    ctx.clearRect(0, 0, c.width, c.height);
+    for (const b of bits) { b.vy += 0.35; b.x += b.vx; b.y += b.vy; b.a += 0.2;
+      ctx.save(); ctx.translate(b.x, b.y); ctx.rotate(b.a); ctx.fillStyle = b.c; ctx.fillRect(-b.r / 2, -b.r / 2, b.r, b.r * 0.6); ctx.restore(); }
+    if (++f < 150) requestAnimationFrame(frame); else ctx.clearRect(0, 0, c.width, c.height);
+  })();
+}
+
+document.getElementById("score").textContent = `0 / ${pieces.length}`;
+draw();
+
+// ================= bottom tabs =================
+document.querySelectorAll(".tabs button").forEach(b => b.addEventListener("click", () => {
+  document.querySelectorAll(".tabs button").forEach(x => x.classList.toggle("on", x === b));
+  document.querySelectorAll(".panel").forEach(p => p.classList.toggle("on", p.id === "tab-" + b.dataset.tab));
+}));
+
+// =====================================================================================
+// LIVE MODE: served by duplo_panel.py (window.DUPLO_LIVE). Every button sends the
+// teacher's real command to his SessionService; the page shows his snapshot + our table.
+// Opened as a plain file it stays the mockup above.
+// =====================================================================================
+if (window.DUPLO_LIVE) (function live() {
+  const clientId = "duplo_" + Math.random().toString(16).slice(2, 10);
+  const CLEAR_TEXT = "Clear the table: continuously pick up any wooden blocks (red, yellow, or blue) from the white grid and place them on the brown target area until the white grid is empty.";
+  const PHASE_TEXT = {
+    IDLE: "Waiting", OBSERVING: "Looking at the table", APPROACHING_EMPTY: "Flying to the brick",
+    DESCENDING_CONTACT: "Lining up", GRASPING: "Gripping (the model decides when)", LIFTING_CHECK: "Lifting",
+    TRANSPORTING: "Carrying (the model)", PLACING: "Setting down", RELEASING_CHECK: "Checking the pad",
+    RECOVERING: "Recovering", CHECKPOINT_EMPTY_SETTLED: "Ready for the next brick",
+  };
+  let firstPoll = true;
+  let snap = null, lastSeq = 0, epoch = null, gen = 0, lastQueueHead = null, seenPlaced = new Set(), cleared = false;
+
+  // ---- plumbing ------------------------------------------------------------------
+  async function post(path, body) {
+    let r;
+    try {
+      r = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" },
+                              body: JSON.stringify({ client_id: clientId, ...body }) });
+    } catch (e) { return { error: "panel not reachable" }; }
+    let j = {}; try { j = await r.json(); } catch (e) {}
+    return j;
+  }
+  async function command(type, rawText = "", sceneId = null, quiet = false) {
+    const rec = await post("/api/command", {
+      command_id: type.toLowerCase() + "_" + Date.now(), command_type: type, raw_text: rawText,
+      scope: "remaining_objects", scene_id: sceneId || (snap && snap.scene_id) || "scene_clear_table",
+      lease_epoch: epoch, expected_active_generation: type === "UPDATE_PRIORITY" ? gen : null });
+    const st = rec.status || (rec.error ? "REJECTED" : "SENT");
+    if (/REJECT/.test(st) && !quiet) toast(`${type.replace("_", " ").toLowerCase()} not accepted: ${rec.reason || rec.error || "see Commands"}`, "err");
+    if (type === "UPDATE_PRIORITY" && !/REJECT/.test(st) && !quiet) {
+      const col = ourColour((rawText.match(/Prioritize (\w+)/) || [])[1] || "");
+      // his session says "queued after current block" from the grip onwards; the gripper may still be open
+      const held = snap && (snap.contact_held_state || "").startsWith("HELD");
+      if (/queued next after current block/i.test(rec.reason || "")) {
+        if (held) midPickAlert(col); else toast(`The ${col} brick is picked next, right after the current one.`);
+      }
+      else if (/pre-grasp boundary/i.test(rec.reason || "")) toast(`Switching to the ${col} brick before the grip`);
+    }
+    await poll();
+    return rec;
+  }
+  function strip(id) { return (id || "").replace(/_c\d+$/, ""); }
+  function hisColour(c) { return c === "teal" ? "blue" : c; }
+  function ourColour(c) { return c === "blue" ? "teal" : c; }
+
+  // ---- swap the mockup's button handlers for real commands --------------------------
+  function rebind(id, fn) {
+    const old = document.getElementById(id); if (!old) return;
+    const el = old.cloneNode(true); old.replaceWith(el); el.addEventListener("click", fn);
+  }
+  rebind("btnClaim", async () => { await post("/api/session/claim", {}); await poll(); });
+  rebind("btnSession", async () => {
+    const sceneSel = document.getElementById("scene").value;
+    const r = await post("/api/session/start", { scene_id: sceneSel });
+    if (r.error) toast(`Session not started: ${r.error}`); else toast("Session started. Choose a task and press Start.");
+    await poll();
+  });
+  rebind("btnStart", async () => {
+    let text = document.getElementById("instr").value.trim(), scene = document.getElementById("scene").value;
+    if (text) {
+      text = text.replace(/teal/gi, "blue");
+      if (/clear|empty/i.test(text)) { text = CLEAR_TEXT; scene = "scene_clear_table"; }
+      else {
+        if (!/brown target area/i.test(text)) text = text.replace(/[.\s]*$/, "") + " and place them on the brown target area.";
+        if (scene === "scene_clear_table") scene = "scene_1_standard";
+      }
+    } else if (state.mode === "clear") { text = CLEAR_TEXT; scene = "scene_clear_table"; }
+    else if (state.mode === "one") {
+      if (!state.colour) { toast("Pick a colour first"); return; }
+      text = `Pick up the ${hisColour(state.colour)} wooden block and place it on the brown target area.`;
+      if (scene === "scene_clear_table") scene = "scene_1_standard";
+    } else {
+      const order = [...document.querySelectorAll("#order .tag")].map(t => hisColour(t.textContent));
+      text = `Pick up the ${order.slice(0, -1).join(", ")}, and ${order.at(-1)} wooden blocks in exact order and place them on the brown target area.`;
+      if (scene === "scene_clear_table") scene = "scene_1_standard";
+    }
+    cleared = false;
+    const rec = await command("START_BATCH", text, scene);
+    const head = pieces.find(q => q.id === state.queue[0]);
+    if (head && !/REJECT/.test(rec.status || "")) {
+      await post("/api/duplo/want", { piece_id: head.id, queue: state.queue });
+      await command("UPDATE_PRIORITY", `Prioritize ${hisColour(head.colour)} for the remaining objects`, null, true);
+      lastSentColour = head.colour;
+    }
+  });
+  rebind("btnPause", () => command("PAUSE"));
+  rebind("btnResume", () => command("RESUME"));
+  rebind("btnCancel", () => command("CANCEL_BATCH"));
+  rebind("btnHome", () => command("RETURN_HOME"));
+  rebind("btnClose", () => command("CLOSE_SESSION"));
+  document.querySelectorAll(".pbtn").forEach(old => {
+    const el = old.cloneNode(true); old.replaceWith(el);
+    el.addEventListener("click", () => command("UPDATE_PRIORITY", `Prioritize ${hisColour(el.dataset.p)} for the remaining objects`));
+  });
+  document.getElementById("btnShuffle").style.display = "none";
+  document.addEventListener("keydown", e => {             // Space = pause / resume (real commands)
+    if (e.code !== "Space" || ["TEXTAREA", "INPUT"].includes(document.activeElement.tagName) || !snap) return;
+    e.stopImmediatePropagation(); e.preventDefault();
+    if (snap.session_state === "RUNNING") command("PAUSE"); else if (snap.session_state === "PAUSED") command("RESUME");
+  }, true);
+  state.paused = false;
+
+  // ---- safety lock (26 Nov, user): while the robot moves, only Pause can be pressed -------
+  const LOCK_WHILE_RUNNING = ["btnSession", "btnStart", "btnResume", "btnCancel", "btnHome", "btnClose"];
+  function applyLock(running) {
+    LOCK_WHILE_RUNNING.forEach(id => {
+      const b = document.getElementById(id); if (!b) return;
+      b.classList.toggle("locked", running);
+      if (running) { b.disabled = false; b.title = "Press Pause first"; } else b.title = "";
+    });
+  }
+  document.addEventListener("click", e => {
+    const b = e.target.closest && e.target.closest("button.locked");
+    if (!b) return;
+    e.stopImmediatePropagation(); e.preventDefault();
+    toast(b.dataset.lockmsg || `<b>The robot is running.</b> Press Pause first, then ${b.textContent.trim()}.`, "err");
+  }, true);
+
+  // the drag queue: the brick at the front decides his "next colour" (his session picks by colour)
+  const _renderQueue = renderQueue;
+  let lastQueueSent = "", lastSentColour = null;
+  renderQueue = function () {
+    const before = state.queue.slice();
+    _renderQueue();
+    const head = state.queue[0] || null;
+    const key = state.queue.join(",");
+    if (key !== lastQueueSent) {
+      // the bridge gets the WHOLE order (his session only knows colours) and offers its first brick
+      const first = lastQueueSent === "" && head;
+      post("/api/duplo/want", { piece_id: head, queue: state.queue }).then(r => {
+        if (first && r && r.clear_mode === false) toast("Exact-brick choice works in Clear the table; this batch picks by colour", "err");
+      });
+      lastQueueSent = key;
+    }
+    if (head !== lastQueueHead) {
+      // the old first brick was placed (gone from the queue by itself), or you moved a new brick to the front
+      const advanced = lastQueueHead && !state.queue.includes(lastQueueHead) && before.includes(lastQueueHead);
+      const p = pieces.find(q => q.id === head);
+      if (p && snap && ["RUNNING", "PAUSED"].includes(snap.session_state) && (!advanced || p.colour !== lastSentColour)) {
+        command("UPDATE_PRIORITY", `Prioritize ${hisColour(p.colour)} for the remaining objects`, null, advanced);
+        lastSentColour = p.colour;
+      }
+    }
+    lastQueueHead = head;
+  };
+
+  // ---- cameras: real pictures ----------------------------------------------------
+  const CAMS = { head: "cam_high", lwrist: "cam_left_wrist", rwrist: "cam_right_wrist" };
+  document.querySelectorAll(".camtile").forEach(t => {
+    t.querySelector(".cam").innerHTML = `<span class="noimg">No picture</span><img alt="${t.dataset.cam} camera" style="width:100%;height:100%;object-fit:cover;display:none">`;
+    const img = t.querySelector("img"), txt = t.querySelector(".noimg");
+    // each camera asks for its next picture as soon as one arrives (~5-8 per second; was 1 per second)
+    const next = () => setTimeout(() => { img.src = `/api/frame/${CAMS[t.dataset.cam]}?t=${Date.now()}`; }, 120);
+    img.onload = () => { img.style.display = "block"; txt.style.display = "none"; next(); };
+    img.onerror = () => { img.style.display = "none"; txt.style.display = "block"; setTimeout(next, 1000); };
+    next();
+  });
+
+  // ---- heartbeat (keeps control; his session pauses the robot without it) ---------
+  setInterval(() => {
+    if (snap && snap.lease && snap.lease.is_owner && !["PREPARING", "CLOSED"].includes(snap.session_state))
+      post("/api/heartbeat", { lease_epoch: epoch });
+  }, 900);
+
+  // ---- polling: his snapshot + our table ------------------------------------------
+  async function poll() {
+    try {
+      const r = await fetch(`/api/snapshot?client_id=${clientId}&since_event_seq=${lastSeq}`);
+      snap = await r.json();
+    } catch (e) { setChip("dSession", "tSession", "bad", "Panel not reachable"); return; }
+    epoch = snap.lease ? snap.lease.lease_epoch : null;
+    gen = snap.active_generation || 0;
+    render();
+  }
+  async function pollTable() {
+    try {
+      const t = await (await fetch("/api/duplo/table")).json();
+      pieces = t.pieces.map(p => ({ id: p.id, colour: p.colour, shape: p.shape, cell: p.on_pad ? "PAD" : p.cell,
+                                    angle: p.angle, placed: p.on_pad, arm: p.arm, pickable: p.pickable, missed: p.missed || 0, picking: !!p.picking }))
+                       .filter(p => p.placed || ALL_CELLS.includes(p.cell));
+      state.picks = t.picks;
+      // 2 Dec: a queued brick the robot cannot pick first (neighbour too close): alert + off the queue
+      if (state.queueAlertSeq === undefined)       // page just (re)loaded: older alerts are not shown again
+        state.queueAlertSeq = Math.max(0, ...(t.queue_alerts || []).map(a => a.seq));
+      for (const a of (t.queue_alerts || [])) {
+        if (a.seq <= (state.queueAlertSeq || 0)) continue;
+        state.queueAlertSeq = a.seq;
+        state.queue = state.queue.filter(x => x !== a.id);
+        toast(`⚠️ <b>Neighbour too close</b><br>${a.text}`, "err");
+      }
+      document.querySelector(".mock").textContent = t.motion ? "Live: robot moves" : "Mock: no motion";
+      document.querySelector(".mock").style.borderStyle = t.motion ? "solid" : "dashed";
+      renderQueue(); drawPicks(); draw();
+    } catch (e) {}
+  }
+  setInterval(poll, 400); setInterval(pollTable, 500); poll(); pollTable();
+
+  // ---- render --------------------------------------------------------------------
+  function render() {
+    const st = snap.session_state || "?";
+    const lease = snap.lease || {};
+    setChip("dSession", "tSession", { RUNNING: "ok", READY: "ok", PAUSED: "warn", PAUSE_PENDING: "warn", FAULTED: "bad", CLOSED: "" }[st] || "",
+            "Session: " + st.toLowerCase().replace("_", " "));
+    const held = (snap.contact_held_state || "").startsWith("HELD");
+    setChip("dHand", "tHand", held ? "ok" : "", held ? "Gripper: holding" : "Gripper: empty");
+    document.getElementById("leaseChip").innerHTML = lease.is_owner
+      ? `<span class="dot ok"></span>Control: you (${Math.round(lease.remaining_ttl_s || 0)} s)`
+      : (lease.owner_client_id ? `<span class="dot warn"></span>Control: another browser` : "Control: nobody");
+    const claim = document.getElementById("btnClaim");
+    claim.classList.toggle("on", !!lease.is_owner); claim.textContent = lease.is_owner ? "In control ✓" : "Claim control";
+    // steps
+    const started = !["PREPARING", "CLOSED"].includes(st) && !!snap.session_id;
+    document.getElementById("s1").classList.toggle("done", started);
+    const bs = document.getElementById("btnSession");
+    bs.textContent = started ? "Session started ✓" : "Start session"; bs.disabled = started && st !== "RUNNING";
+    document.getElementById("btnStart").disabled = !(lease.is_owner && st === "READY");
+    applyLock(["RUNNING", "PAUSE_PENDING"].includes(st));
+    // Pause greys out once pressed (27 Nov, user), until Resume
+    const bp = document.getElementById("btnPause"), isPaused = ["PAUSED", "PAUSE_PENDING"].includes(st);
+    bp.classList.toggle("locked", isPaused);
+    bp.dataset.lockmsg = isPaused ? "<b>Already paused.</b> Press Resume to go on." : "";
+    bp.textContent = isPaused ? "Paused" : "Pause";
+    document.getElementById("s2").classList.toggle("done", st === "RUNNING" || st === "PAUSED");
+    // now
+    const cur = strip(snap.current_object_id);
+    state.target = st === "RUNNING" || st === "PAUSED" ? cur : null;
+    const p = pieces.find(q => q.id === cur);
+    const phase = PHASE_TEXT[snap.execution_phase] || snap.execution_phase || "";
+    if (state.target && p) { setNow(`Picking the ${p.colour} ${p.shape} in ${p.cell}`, `${p.arm} arm, ${phase.toLowerCase()}`); liveCam(p.arm); }
+    else { setNow(st === "PAUSED" ? "Paused" : phase || "Waiting", snap.latest_selection_reason || ""); liveCam(null); }
+    // score + metrics
+    const m = snap.metrics || {};
+    document.getElementById("score").textContent = m.headline_score || "0 / 0";
+    document.getElementById("metrics").textContent =
+      `Time ${Math.round(m.batch_elapsed_s || 0)} s, interventions ${m.operator_interventions || 0}`;
+    // commands
+    const cl = document.getElementById("cmdlog");
+    cl.innerHTML = (snap.commands || []).slice().reverse().map(c => {
+      const s = c.status || ""; const cls = /APPLIED|ACCEPTED/.test(s) ? "ok" : /QUEUED|PENDING/.test(s) ? "q" : /REJECT/.test(s) ? "no" : "";
+      return `<div>${c.command_type} <span class="${cls}">${s}</span> ${c.reason || c.raw_text || ""}</div>`;
+    }).join("") || `<span class="empty">No commands yet.</span>`;
+    // events (incremental) + toasts
+    const quiet = firstPoll;               // first load: list old events, but no toasts / confetti for them
+    firstPoll = false;
+    for (const e of snap.events || []) {
+      lastSeq = Math.max(lastSeq, e.seq || 0);
+      const obj = e.object_id || (e.object_ids ? e.object_ids.join(", ") : "");
+      ev(e.kind, `${obj} ${e.reason || ""}`.trim());
+      if (quiet) { if (e.kind === "PLACED_CONFIRMED") seenPlaced.add(e.object_id); continue; }
+      if (e.kind === "PLACED_CONFIRMED" && !seenPlaced.has(e.object_id)) { seenPlaced.add(e.object_id); toast(`Placed ${strip(e.object_id).replace(/_/g, " ")}`, "good"); }
+      if (e.kind === "BATCH_FINISHED" && /table_cleared/.test(e.reason || "") && !cleared) { cleared = true; confetti(); toast("Table clear"); }
+      if (e.kind === "CONTROLLER_LEASE_EXPIRED") toast("Lost control (no heartbeat). Keep this tab in front, then Claim control.");
+    }
+    draw();
+  }
+  function drawPicks() {
+    const rows = state.picks || [];
+    document.getElementById("resBody").innerHTML = rows.length ? rows.map(k => `<tr><td>${k.pick}</td>
+      <td><span class="sq" style="background:${COLOUR[ourColour(k.colour)] || "#888"}"></span>${k.colour} ${k.wrist_shape || k.shape} in ${k.cell}${k.wrist_shape && k.wrist_shape !== k.shape ? ` <span style="color:var(--faint)">(head camera said ${k.shape})</span>` : ""}</td>
+      <td style="color:${k.arm === "left" ? "var(--left)" : "var(--right)"}">${k.arm}</td>
+      <td class="${k.close_by === "model" ? "tagok" : "tagwarn"}">${k.close_by || "-"}</td>
+      <td>${k.offset_mm != null ? k.offset_mm + " mm" : "-"}</td>
+      <td class="${k.placed ? "tagok" : "tagwarn"}">${k.placed ? "placed" : (k.note || "stopped")}</td></tr>`).join("")
+      : `<tr><td colspan="6" class="empty">No picks yet.</td></tr>`;
+  }
+})();
+</script>
+</body>
+</html>

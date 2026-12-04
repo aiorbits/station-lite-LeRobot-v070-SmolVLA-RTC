@@ -1,0 +1,167 @@
+"""Offline LIVE-mode test of duplo_panel.py: the teacher's dashboard + DuploBridge(motion=True)
+running the REAL duplo_client pick on a fake arm that replays a recorded demo (same fakes as
+test_vla_flow.py). Checks the whole chain: his clear-table batch -> our observe -> our pick
+(--vla-led) in its worker thread -> progress events -> his lift + release evidence checks.
+
+    python tests\\test_duplo_panel_live.py 4        (demo row from duplo_manifest.csv; run from tools\\)
+"""
+import csv
+import json
+import sys
+import threading
+import time
+import urllib.request
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+TOOLS = Path(__file__).resolve().parents[1]
+sys.path.insert(0, r"C:\intern\station-lite\src")
+sys.path.insert(0, str(TOOLS))
+ROOT = Path(r"C:\intern\Lumos Stationlite\duplo_demos")
+rows = list(csv.DictReader(open(ROOT / "duplo_manifest.csv", encoding="utf-8-sig")))
+row = rows[int(sys.argv[1]) if len(sys.argv) > 1 else 4]
+ep = ROOT / row["relative_path"]
+frames = json.load(open(ep / "data.json"))["data"]
+P = np.array([f["actions"]["right_arm"]["pose"] for f in frames], float)
+G = int(np.where(P[:, 6] < 0.04)[0][0])
+HEAD_FIRST = cv2.imread(str(ep / frames[0]["colors"]["head_camera"]))
+HEAD_LAST = cv2.imread(str(ep / frames[-1]["colors"]["head_camera"]))
+STATE = {"placed": False}
+CUR = [int(np.where(np.abs(P[:, :3] - P[0, :3]).max(1) > 0.01)[0][0])]
+
+
+def nearest(pose, after_grasp):
+    lo = max(CUR[0], G) if after_grasp else CUR[0]
+    hi = len(P) if after_grasp else G
+    rng = range(lo, min(hi, lo + 120))
+    i = min(rng, key=lambda i: np.linalg.norm(P[i, :3] - pose[:3])) if len(rng) else lo
+    CUR[0] = i
+    return i
+
+
+class Arm:
+    def __init__(self):
+        self.pose = P[0, :6].copy(); self.grip = 0.0688; self.q = np.zeros(6)
+    def get_joint_positions(self): return self.q.tolist()
+    def get_gripper_distance(self): return self.grip
+    def get_ee_pose_euler(self): return self.pose[:3].tolist(), self.pose[3:6].tolist()
+    def update_joint_waypoint_chunk_with_gripper(self, wps, grips, time_sec, switch_delay_sec):
+        last = np.asarray(wps[-1], float)
+        self.pose = last.copy() if (last.shape == (6,) and abs(last[2]) > 0.05) else P[5, :6].copy()
+        self.q = np.full(6, 0.3)
+        was_closed = self.grip < 0.04
+        self.grip = float(grips[-1]) * 0.085
+        if self.grip < 0.01:
+            self.grip = 0.030
+        if was_closed and self.grip > 0.06:          # released: the next pick replays the demo again
+            STATE["placed"] = True
+            CUR[0] = int(np.where(np.abs(P[:, :3] - P[0, :3]).max(1) > 0.01)[0][0])
+
+
+arm = Arm()
+
+
+class Robot:
+    def __init__(self):
+        self.right_arm = arm; self.left_arm = Arm()
+    def go_home(self):
+        print("  (fake) go_home", flush=True)
+        arm.q = np.zeros(6); arm.pose = P[0, :6].copy()
+        STATE["placed"] = arm.grip > 0.05
+    def disconnect(self): pass
+
+
+class Images:
+    def __init__(self, **kw): pass
+    def start_subscriptions(self): pass
+    def get_head_frame(self):
+        if STATE["placed"] and STATE.get("looks_after", 0) >= 1:   # one look sees the pad, then a new piece
+            STATE["placed"] = False; STATE["looks_after"] = 0
+            return HEAD_LAST.copy(), 0
+        if STATE["placed"]:
+            STATE["looks_after"] = STATE.get("looks_after", 0) + 1
+            return HEAD_LAST.copy(), 0
+        return HEAD_FIRST.copy(), 0
+    def get_right_wrist_frame(self):
+        i = nearest(arm.pose, arm.grip < 0.04)
+        return cv2.imread(str(ep / frames[i]["colors"]["right_wrist_camera"])), 0
+    def get_left_wrist_frame(self): return None, 0
+    def close(self): pass
+
+
+import builtins
+import types
+for name, attrs in {"teleimager": {}, "teleimager.image_client": {"ImageClient": Images},
+                    "xr_teleoperate2": {}, "xr_teleoperate2.robot_control": {},
+                    "xr_teleoperate2.robot_control.robot_dual_touch": {"DualTouchRobot": Robot}}.items():
+    m = types.ModuleType(name); m.__dict__.update(attrs); sys.modules[name] = m
+_real_sleep = time.sleep
+import duplo_client as dc  # noqa: E402
+dc.time.sleep = lambda s: None          # the client's waits; the test loop below keeps real sleeps
+dc.time = types.SimpleNamespace(**{k: getattr(time, k) for k in dir(time) if not k.startswith("_")})
+dc.time.sleep = lambda s: None
+dc.unfold_from_home = lambda a, s: a.update_joint_waypoint_chunk_with_gripper([[0] * 6], [0.94], s, 0)
+dc.check_right_targets = lambda a, acts, *x, **k: ([list(r[:6]) for r in np.asarray(acts)],
+                                                    [float(r[6]) / 0.085 for r in np.asarray(acts)])
+
+
+def fake_predict(server, payload, health, seed_mode="fixed"):
+    i = nearest(arm.pose, arm.grip < 0.04)
+    out = P[np.clip(np.arange(i, i + 50), 0, len(P) - 1)].copy()
+    out[0, :3] = arm.pose[:3]
+    return out
+
+
+dc.predict = fake_predict
+dc.smooth_joint_waypoints = lambda w, **k: w            # fake waypoints are poses, not joints
+dc.validate_post_smoothing_waypoints = lambda *a, **k: None
+dc.evaluate_exit_home_safety = lambda **k: {"home_permitted": True, "suppress_reasons": []}
+builtins.input = lambda prompt: (print(prompt + "home"), "home")[1]
+import duplo_bridge  # noqa: E402
+duplo_bridge.time.sleep = lambda s: None
+import duplo_panel  # noqa: E402
+
+PORT = 8199
+health = lambda s, c: {"checkpoint": c, "gpu": "fake", "task": dc.TASK, "seed_base": 42}
+t = threading.Thread(target=duplo_panel.main, kwargs={
+    "argv": ["--mode", "live", "--port", str(PORT), "--right-server", "http://x:8011", "--right-checkpoint", "ck",
+             "--confirm-startup-home", "--confirm-exit-home", "--speed", "0.25", "--run-dir",
+             str(Path.home() / "AppData/Local/Temp/duplo_panel_live_test")],
+    "image_client_cls": Images, "robot_cls": Robot, "health_fn": health}, daemon=True)
+t.start()
+_real_sleep(1.5)
+
+
+def api(path, body=None):
+    req = urllib.request.Request(f"http://127.0.0.1:{PORT}{path}",
+                                 data=None if body is None else json.dumps(body).encode(),
+                                 headers={"Content-Type": "application/json"}, method="GET" if body is None else "POST")
+    with urllib.request.urlopen(req, timeout=10) as r:
+        return json.load(r)
+
+
+print("demo:", row["piece"], row["cell"], row["direction_deg"])
+cid = "test_client"
+api("/api/session/start", {"client_id": cid, "scene_id": "scene_clear_table"})
+epoch = api(f"/api/snapshot?client_id={cid}").get("lease_epoch")
+rec = api("/api/command", {"client_id": cid, "command_type": "START_BATCH", "scene_id": "scene_clear_table",
+                           "lease_epoch": epoch, "raw_text": "Clear the table: continuously pick up any wooden blocks "
+                           "(red, yellow, or blue) from the white grid and place them on the brown target area until the white grid is empty."})
+print("START_BATCH:", rec.get("status"), rec.get("reason"))
+seen = []
+for k in range(400):
+    api("/api/heartbeat", {"client_id": cid, "lease_epoch": epoch})
+    snap = api(f"/api/snapshot?client_id={cid}")
+    for o in snap.get("objects") or []:
+        key = (o["object_id"], o["status"])
+        if key not in seen:
+            seen.append(key)
+            print(f"  >> {o['object_id']}: {o['status']} {o.get('rejection_reason') or ''} grasp={o.get('grasp_evidence')} place={o.get('placement_evidence')}", flush=True)
+    if snap.get("session_state") != "RUNNING" and k > 3:
+        break
+    _real_sleep(0.3)
+print("END:", snap.get("session_state"), "| phase:", snap.get("execution_phase"), "| contact:", snap.get("contact_held_state"))
+api("/api/command", {"client_id": cid, "command_type": "CLOSE_SESSION", "lease_epoch": epoch})
+_real_sleep(1.0)
