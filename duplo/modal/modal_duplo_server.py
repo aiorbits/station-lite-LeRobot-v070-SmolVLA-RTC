@@ -10,7 +10,7 @@ now and calls the https URL directly).
 URLs (printed by deploy): https://<workspace>--duplo-models-serve-right.modal.run  and  ...-serve-left.modal.run
 A container starts on the first request (cold start ~1-2 min) and stops 10 min after the last one (no idle cost).
 
-Volume layout (upload with `modal volume put duplo-models ...`, see MODAL_30NOV.md):
+Volume layout (upload with `modal volume put duplo-models ...`, see duplo/docs/old/MODAL_30NOV.md):
     /duplo_right7_10k/pretrained_model/...     right model
     /duplo_left_10k/pretrained_model/...       left model (64 demos)
     /duplo_left84_10k/pretrained_model/...     left model with the middle strip (after training)
@@ -66,7 +66,7 @@ def _prepare(ckpt_dir: Path) -> None:
 def _start(model: str, port: int) -> None:
     ckpt = Path("/data") / model / "pretrained_model"
     if not ckpt.is_dir():
-        raise RuntimeError(f"checkpoint not on the volume: {ckpt} (upload it: see MODAL_30NOV.md)")
+        raise RuntimeError(f"checkpoint not on the volume: {ckpt} (upload it: see duplo/docs/old/MODAL_30NOV.md)")
     _prepare(ckpt)
     # same arguments as start_models.sh on the VM (seed 42, fixed); online, so the SmolVLM backbone/tokenizer can
     # be fetched into /data/hf_cache the first time

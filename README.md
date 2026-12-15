@@ -25,7 +25,7 @@ all runs from one web dashboard that sits on top of the teacher's dashboard (`sr
 | Brick shifted during a pick (AIM FOLLOW, 14 Dec) | the wrist camera follows it, no trip back Home |
 | Container back onto its mark (two-arm model grips, code carries) | 2 mm from the mark on 10 Dec; being made exact from any start |
 
-Open list and full details: [`duplo/README.md`](duplo/README.md), section 0.
+Open list and full details: [`duplo/README.md`](duplo/README.md), sections 1 and 9.
 
 ## Versions
 
@@ -42,7 +42,7 @@ Next version (`duplo-v0.4`): container move exact from any start, map fixes conf
 | Path | What |
 |---|---|
 | [`duplo/`](duplo/) | **our project:** code (`tools/`), start scripts (`scripts/`), docs (`docs/`), tests (`tools/tests/`) |
-| [`duplo/README.md`](duplo/README.md) | the handover: status (section 0), how a pick works, dashboard, switches, training, results |
+| [`duplo/README.md`](duplo/README.md) | the full guide: status (section 1), how a pick works, dashboard, switches, training, results |
 | [`duplo/docs/RUN_COMMANDS.md`](duplo/docs/RUN_COMMANDS.md) | daily cheat sheet: every command for the VM, laptop and robot, plus troubleshooting |
 | [`models/`](models/) | the 5 trained SmolVLA models (`.tar`, Git LFS) |
 | `src/`, `docs/`, `tests/`, ... | the teacher's repo, unchanged ([`TEACHER_README.md`](TEACHER_README.md)) |

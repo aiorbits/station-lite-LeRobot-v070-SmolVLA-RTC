@@ -1,9 +1,9 @@
 """Run duplo_panel.py in MOCK mode on the laptop (no robot): his session + web API, our bridge and our
 page, with a fake camera that shows one saved scene photo. For trying the dashboard by hand.
 
-    python tests\\run_panel_mock_local.py 28        (scene number from recog_scenes; then open http://127.0.0.1:8197)
-    python tests\run_panel_mock_local.py 28 --sort   (4 Dec: the box-sorting mode)
-    python tests\\run_panel_mock_local.py 28 --switch (7 Dec: one dashboard, Cork pad | Container button)
+    python dev\\run_panel_mock_local.py 28        (scene number from recog_scenes; then open http://127.0.0.1:8197)
+    python dev\run_panel_mock_local.py 28 --sort   (4 Dec: the box-sorting mode)
+    python dev\\run_panel_mock_local.py 28 --switch (7 Dec: one dashboard, Cork pad | Container button)
     ... --slow                                       (7 Dec: real-robot pace, for trying the queue)
 With --switch, the file photo.txt in the temp run folder may name another photo to show (e.g. the container in place).
 """

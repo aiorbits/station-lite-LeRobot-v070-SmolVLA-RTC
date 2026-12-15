@@ -3,7 +3,7 @@ typed run for named bricks ("pick yellow R6") shows his session only those. Offl
 
     python tests\test_queue_lock.py        (run from tools\)
 
-The page side: tests\run_panel_mock_local.py 28 --switch --slow, then drop bricks in the queue while one is picked.
+The page side: dev\run_panel_mock_local.py 28 --switch --slow, then drop bricks in the queue while one is picked.
 """
 import sys
 from pathlib import Path

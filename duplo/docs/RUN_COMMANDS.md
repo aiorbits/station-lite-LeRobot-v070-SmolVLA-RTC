@@ -1,6 +1,6 @@
 # DUPLO Sorter: run commands (cheat sheet)
 
-Last updated 10 Dec 2026. Three machines: the **laptop** (PowerShell), the **VM** (browser SSH from the
+Last updated 15 Dec 2026 (`duplo-v0.3`). Three machines: the **laptop** (PowerShell), the **VM** (browser SSH from the
 Google Cloud page; prompt `<VM_USER>@vla-instance`), the **robot** (prompt `lumos@ido`).
 Only one program may hold the arms at a time: stop any running panel (Ctrl+C) before starting another
 or before a standalone pick (`pgrep -af "duplo_panel|duplo_client"`).
@@ -107,7 +107,7 @@ The double-click start (`Start DUPLO.cmd` etc.) did not set every switch, so it 
 - Typing: `pick teal M1` = only that brick; `pick teal M1 then clear the table` = that one first, then the rest.
 - 8 Dec, off unless set: `DUPLO_HOLD_STILL=1` = the hand stays on the centred spot until the fingers are shut. Full command (robot):
   `DUPLO_HOLD_STILL=1 DUPLO_BOX_SPEED=0.3 DUPLO_RISE=1 DUPLO_SKIP_HOME=1 bash ~/smolvla/src/start_duplo.sh all`
-- Try it without a robot: `python tools/tests/run_panel_mock_local.py 28 --switch`, then http://127.0.0.1:8197.
+- Try it without a robot: `python tools/dev/run_panel_mock_local.py 28 --switch`, then http://127.0.0.1:8197.
 - Tests: `tests/test_container.py`, `tests/test_switch_mode.py`. The old one-mode commands still work as before.
 
 ## The short way: 3 commands (scripts in `C:\intern\Lego Sorting\scripts`)
@@ -271,8 +271,8 @@ pgrep -af "duplo_panel|duplo_client|lumosteleop"; ~/lumosteleop/lumosteleop stat
 ## Choosing models (30 Nov)
 - Left model with the middle strip (after training): VM `DUPLO_LEFT_MODEL=duplo_left84_10k bash ~/start_models.sh`,
   robot `DUPLO_LEFT_MODEL=duplo_left84_10k bash ~/smolvla/src/start_duplo.sh both`. Without the variable: the old model.
-- Models on Modal (Victor's account): robot `DUPLO_RIGHT_URL=https://... DUPLO_LEFT_URL=https://... bash ~/smolvla/src/start_duplo.sh both` (MODAL_30NOV.md).
-- VM keeps stopping (Spot + 4 h limit): VM_UPGRADE_30NOV.md (Standard copy, same IP).
+- Models on Modal (Victor's account): robot `DUPLO_RIGHT_URL=https://... DUPLO_LEFT_URL=https://... bash ~/smolvla/src/start_duplo.sh both` (docs/old/MODAL_30NOV.md; never deployed).
+- VM keeps stopping (Spot + 4 h limit): docs/old/VM_UPGRADE_30NOV.md (Standard copy, same IP).
 
 ## Switches (start_duplo.sh passes the defaults; for a standalone `duplo_client.py` run)
 `--no-finger-check` (finger-path check off), `--no-empty-retry` (closed on nothing: stop, as before 30 Nov), `--no-teacher-approach`, `--no-code-transport`, `--pick-mode aim`.
@@ -280,7 +280,7 @@ pgrep -af "duplo_panel|duplo_client|lumosteleop"; ~/lumosteleop/lumosteleop stat
 ## Offline tests (laptop, from `C:\intern\Lego Sorting\tools`)
 `python tests\test_exact_brick.py`, `python tests\test_pause.py`, `python tests\test_switch_midpick.py`,
 `python tests\test_finger_check.py`, `python tests\test_empty_retry.py`, `python test_recognize.py` (needs `C:\intern\station-lite\src`; scores: recordings 176/183, photos 104/116),
-`python tests\run_panel_mock_local.py 28` then http://127.0.0.1:8197 (mock dashboard with a saved scene photo).
+`python dev\run_panel_mock_local.py 28` then http://127.0.0.1:8197 (mock dashboard with a saved scene photo).
 
 ## Sorting into the 3 boxes (4 Dec, left arm, left3_45k)
 VM: serve left3_45k on 8012 (TRAIN_LEFT3_3DEC.md step 7). Laptop: `.\duplo.ps1 open`. Robot:

@@ -2,6 +2,7 @@
 
 How I set up Google Cloud (17–19 Nov 2026) so the Station Lite robot can use the teacher's SmolVLA model on a cloud GPU. This file covers the cloud side only. Day-to-day use is in `docs/MODAL_RUNBOOK_AND_TROUBLESHOOTING.md` (Option B: Google Cloud).
 
+> [!IMPORTANT]
 > **VM specs (what we use)**
 >
 > | | |
