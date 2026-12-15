@@ -2,14 +2,88 @@
 
 Two-arm Station Lite picks DUPLO bricks off a white grid and puts them on the cork pad, using a SmolVLA model per arm
 plus code for recognition and safety, on top of the teacher's dashboard (`src/v070_demo/`). Written 30 Nov 2026 by
-Yi Jun (with Claude). Everything here is in `duplo/`; **nothing in the teacher's files was changed** (our code imports his).
+Yi Jun (with Claude), **updated 15 Dec 2026** (section 0 = what is new; sections 1-12 = the 30 Nov handover, still valid
+unless section 0 says otherwise). Everything here is in `duplo/`; **nothing in the teacher's files was changed** (our code imports his).
 
 Placeholders: `<VM_IP>` cloud VM, `<VM_USER>` VM login name, `<ROBOT_IP>` robot (LAN), `<LAPTOP_IP>`. The real
 values are kept out of git on purpose (also: never commit `~/lumosteleop/configs/tasks.yml`, it holds vendor tokens).
 
 ---
 
-## 1. Where it stands (30 Nov)
+## 0. Where it stands (15 Dec) - the current version
+
+**Version: `duplo-v0.3`** (15 Dec; v0.1 = 30 Nov, v0.2 = 2 Dec). `duplo/` = the code as run on the robot on 14 Dec (commit "DUPLO update (14 Dec)").
+The trained models are in `models/` at the top of the repo (Git LFS, see 0.4).
+
+### 0.1 What works on the robot
+
+| Part | State (15 Dec) |
+|---|---|
+| Cork pad, both arms, one dashboard | works; full table 6/6 with both arms (9 Dec) |
+| Sorting into 3 boxes (container mode) | works: `right3_45k` + `left3_45k`, one dashboard with a **Cork pad / Container** button (7 Dec) |
+| Start-up | by hand on 3 machines works well (`docs/RUN_COMMANDS.md`, "THE WAY TO START"); one command `duplo.ps1 go` built 10 Dec |
+| Smoother motion (`DUPLO_CALM=boxright,boxleft` on the VM) | on the robot; left arm still a little shaky |
+| Container moved back onto its mark by both arms | works (10 Dec: "pretty damn good", placed 2 mm from the mark); being made more exact (0.3) |
+| Dashboard fixes 14 Dec | live camera zoom, no Home trip when a brick is added, **AIM FOLLOW** (robot OK: a shifted brick is followed, no trip back); map fixes built (0.2) |
+
+### 0.2 Changed since 30 Nov (most recent first)
+- **14 Dec, dashboard + pick** (`duplo_bridge.py`, `duplo_client.py`, `duplo_aim.py`), each with a switch back:
+  - AIM FOLLOW: the wrist sees the brick 6-15 cm from where it should be -> the hand follows it once
+    (`--no-aim-follow` = before). Also finds a brick at the edge of the wrist picture (only on the grid). Robot OK.
+  - Map: a shifted brick leaves its old spot; the map follows the arm's follow; when the hand goes up empty every spot of
+    that pick leaves the map. Built + offline-tested; **not yet confirmed on the robot**.
+  - No Home trip when a brick is added (`EMPTY_WAIT_S = 5`); live camera zoom.
+- **10-11 Dec, container move** (`duplo_container_hybrid.py`): the two-arm model (`container_dual_20k`, 17 takes) reaches
+  and grips, the code carries the container rigidly to the mark, lets go, looks with the hands up and fixes once if
+  > 15 mm off. Add-ons: prefetch (no stop between model plans), code grip on the end-wall middles, `--no-ease-jumps`,
+  `--no-early-takeover` (11 Dec), **high look** (14 Dec, `--no-high-look`).
+- **10 Dec:** one-command start `duplo.ps1 go` (tmux on the robot, so a dropped connection does not stop a moving arm).
+- **7-9 Dec:** one dashboard for both modes (Cork pad | Container), queue lock, colour order, `DUPLO_HOLD_STILL`,
+  `DUPLO_RISE`, `DUPLO_SKIP_HOME`, `DUPLO_BOX_SPEED`; smoother-motion server (`DUPLO_CALM`); VM GPU driver: kernel pinned
+  (models not starting = check `nvidia-smi` / `uname -r`, no `apt upgrade`).
+- **3-5 Dec:** 3-box sorting models trained (45k steps each, red/teal/yellow per arm) and run with their own page
+  (`tools/duplo_boxes.html`, `start_duplo.sh sort`).
+
+### 0.3 Open (in order)
+1. Container move: grip centred and the box exact on the mark from any start (high look, 14 Dec: offline 17/17, robot
+   test next; `--no-ease-jumps --no-early-takeover --no-high-look` = the 10 Dec version).
+2. Confirm the 14 Dec map fixes on the robot (start-up line `[MAP] code of 14 Dec 14:20+`).
+3. Finger check sometimes takes the red logo beside L7 for a brick (not changed yet).
+4. Container mark -> side -> mark (one recording exists); hook the container move to the dashboard button.
+
+### 0.4 Models (SmolVLA, `pretrained_model` of each, packed as `.tar`)
+
+| File in `models/` | Use | Served on |
+|---|---|---|
+| `duplo_right7_10k_010000.tar` | cork pad, right arm (99 demos) | 8011 |
+| `duplo_left_10k_010000.tar` | cork pad, left arm (64 demos) | 8012 |
+| `right3_45k_045000.tar` | 3 boxes, right arm | 8013 |
+| `left3_45k_045000.tar` | 3 boxes, left arm | 8014 |
+| `container_dual_20k_020000.tar` | container back to the mark, both arms (14 numbers) | 8015 |
+
+- Each `.tar` holds `<model>/checkpoints/<step>/pretrained_model/` (config + `model.safetensors`, ~870 MB).
+- Copies: the project bucket `backup_14dec/` (14 Dec) and this repo (Git LFS: clone with `git lfs install` first).
+- Put one back on a VM: `tar -xf <file>.tar -C ~/smolvla/outputs` (same paths as `scripts/start_models.sh` expects).
+- `duplo_left84_10k` (middle strip, section 8) was never finished and is not on the VM.
+
+### 0.5 New files since 30 Nov
+
+| Path | What |
+|---|---|
+| `tools/duplo_container.py` | head camera: where the container is vs its mark |
+| `tools/duplo_container_move.py` | code-only container move (grip geometry, carry, `--to mark`) |
+| `tools/duplo_dual_client.py` | two-arm (14-number) model client with safety checks for both arms |
+| `tools/duplo_container_hybrid.py` | **the container move**: model grips, code carries, check + fix |
+| `tools/convert_dual14_dataset.py`, `train_dual_duplo.py` | two-arm training data + training |
+| `tools/build_left_colour_manifest.py`, `build_right_colour_manifest.py` | 3-box training manifests |
+| `tools/duplo_boxes.html` | the 3-box page |
+| `tools/reach/` | arms' reach map for the container |
+| `docs/TRAIN_LEFT3_3DEC.md`, `TRAIN_RIGHT3_4DEC.md`, `TRAIN_CONTAINER_DUAL_9DEC.md` | training + robot steps (container: sections 9-9f) |
+| `scripts/duplo_up.sh`, `scripts/copy_recordings.ps1` | robot tmux start; copy recordings |
+
+---
+
+## 1. Where it stood (30 Nov)
 
 | Part | State |
 |---|---|
