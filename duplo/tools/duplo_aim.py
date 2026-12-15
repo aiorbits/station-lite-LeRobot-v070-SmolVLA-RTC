@@ -270,6 +270,43 @@ def detect_piece(wrist_image, target_color):
     return obb
 
 
+def detect_pieces_wide(wrist_image, target_color):
+    """14 Dec (run 132540: the user shifted the brick; the wrist photo showed it 174 / 249 px from the grip point,
+    beyond WRIST_MAX_DIST_PX and the work box, so it counted as "not seen"). Every blob of the colour anywhere in the
+    picture, nearest the grip point first. Only for the one AIM FOLLOW; the caller keeps only bricks ON THE GRID
+    (so the SP logo, the container and bricks already dropped are left out). detect_piece is unchanged."""
+    import cv2
+    bgr = np.asarray(wrist_image) if not isinstance(wrist_image, (bytes, bytearray, memoryview, str)) and not hasattr(
+        wrist_image, "__fspath__") else None
+    if bgr is None:
+        bgr = (cv2.imread(str(wrist_image), cv2.IMREAD_COLOR) if isinstance(wrist_image, str) or hasattr(wrist_image, "__fspath__")
+               else cv2.imdecode(np.frombuffer(wrist_image, dtype=np.uint8), cv2.IMREAD_COLOR))
+    if bgr is None or bgr.ndim != 3:
+        return []
+    mask = wrist_mask(cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV), target_color)
+    contours = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    contours = contours[0] if len(contours) == 2 else contours[1]
+    found = []
+    for c in contours:
+        area = float(cv2.contourArea(c))
+        if area < WRIST_MIN_AREA_PX:
+            continue
+        (cx, cy), (w, h), angle = cv2.minAreaRect(c)
+        if min(w, h) < 12.0:
+            continue
+        obb = _enrich_block_obb_geometry(cx, cy, w, h, angle, area, parse_target_color(target_color))
+        obb["dist_to_grasp_px"] = round(math.hypot(cx - GRASP_U_PX, cy - GRASP_V_PX), 1)
+        found.append(obb)
+    return sorted(found, key=lambda o: o["dist_to_grasp_px"])
+
+
+def on_grid(hand_xy, margin_m=0.04):
+    """14 Dec: is this grasp position on this arm's grid (its cells' grasp spots, plus half a cell)?"""
+    xs = [v[0] for v in CELL_GRASP_XY.values()]
+    ys = [v[1] for v in CELL_GRASP_XY.values()]
+    return min(xs) - margin_m <= hand_xy[0] <= max(xs) + margin_m and min(ys) - margin_m <= hand_xy[1] <= max(ys) + margin_m
+
+
 # ---- finger-path check (27 Nov) ------------------------------------------------------------
 # Pick 7 of run 124003: a red 2x2 was pressed against a yellow 2x4's long side, right where a finger comes
 # down; the finger landed on the red brick's edge, the yellow was held crooked and slipped out on the lift.
@@ -382,6 +419,35 @@ RIGHT_PROFILE = {
     "square_face_deg": SQUARE_FACE_DEG, "grasp_z": DEMO_GRASP_Z_M, "cell_grasp_xy": dict(CELL_GRASP_XY),
     "hover_rpy": HOVER_RPY, "release_xy": RELEASE_XY, "release_z": RELEASE_Z_M, "release_rpy": RELEASE_RPY,
 }
+
+
+# 7 Dec (first right3 robot test: "the wrist is not centred"): the right numbers above are from when the demos STARTED
+# closing, with the piece still off-centre. A squeezed piece is centred, so these are measured AFTER the fingers had
+# closed, on the 90 right box takes (80 square / long-side ones): centre (322.5, 319-321), faces at 0 deg. The old
+# target sat 4.5 px (~2.4 mm) to one side and 5 deg turned. The left numbers were already
+# right (321, 319 against 322, 321). Along the fingers the old 314 stays: checked through solve_aim on the same takes,
+# error across the fingers 2.5 -> 0.5 mm (left arm: 0.9), along them unchanged.
+# Short-end (90 deg) grips: squeezed pieces sat at u 322.8 (10 takes, spread 1 px), but the 25 Nov trim of 2 mm aims at
+# 318, and on the robot (7 Dec, yellow 2x4 R8 90) the piece sat at 317, against the left finger: no trim in box mode.
+# Hover angle (7 Dec, "the hand goes down at an angle"): the cork-pad HOVER_RPY twists the fingers 6 deg off the grid
+# and leans 8.7 deg. Rotation average of the 37 straight / 0 deg right box takes: 0.7 deg off the grid, lean 6.6 deg
+# (left arm's setting: 8.1). Not fully upright on purpose: the model has only seen the hand leaning like this.
+RIGHT_BOX_CENTRE = {"hover_rpy": (-0.248, 1.456, 1.314), "short_end_axis_deg": -1.4,
+                    "grasp_px": (322.5, 314.0), "square_face_deg": 0.0, "long_side_axis_deg": -90.0,
+                    "short_end_px": (322.8, 318.0), "short_end_trim_mm": 0.0}
+
+
+def use_right_box_centre():
+    """Right arm, box mode: aim at the measured centre. set_arm("right") puts the cork-pad numbers back."""
+    global GRASP_U_PX, GRASP_V_PX, SQUARE_FACE_DEG, LONG_SIDE_AXIS_DEG
+    global SHORT_END_GRASP_U_PX, SHORT_END_GRASP_V_PX, SHORT_END_TRIM_MM, SHORT_END_AXIS_DEG, HOVER_RPY
+    HOVER_RPY = tuple(RIGHT_BOX_CENTRE["hover_rpy"])
+    SHORT_END_AXIS_DEG = float(RIGHT_BOX_CENTRE["short_end_axis_deg"])
+    SHORT_END_GRASP_U_PX, SHORT_END_GRASP_V_PX = RIGHT_BOX_CENTRE["short_end_px"]
+    SHORT_END_TRIM_MM = float(RIGHT_BOX_CENTRE["short_end_trim_mm"])
+    GRASP_U_PX, GRASP_V_PX = RIGHT_BOX_CENTRE["grasp_px"]
+    SQUARE_FACE_DEG = float(RIGHT_BOX_CENTRE["square_face_deg"])
+    LONG_SIDE_AXIS_DEG = float(RIGHT_BOX_CENTRE["long_side_axis_deg"])
 
 
 def set_arm(arm):

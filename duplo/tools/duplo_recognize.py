@@ -41,6 +41,13 @@ CELLS.update({
 })
 PAD_BOX = (304, 174, 341, 208)          # cork pad in the head image (u0, v0, u1, v1)
 TABLE_ROI = (255, 170, 392, 270)
+# 8 Dec (run 094413, the freeze before the last brick): with the hand over the middle box, the red CONTAINER (~4,500 px)
+# counted as touching bricks and was split pixel by pixel in every look, by several threads at once: 20-28 s a look on
+# the robot. All 9 cells full of touching red 2x2s = ~2,000 px, so a bigger blob is never bricks. None = as before.
+BIG_BLOB_PX = 2500
+# 8 Dec (user: "anything after the grids is not a brick"): container mode looks only at the grids. The picture above this
+# row is ignored (container's lower edge ~197, top cells' centres 219-223). Cork pad mode still needs that area: the pad.
+GRIDS_ONLY_TOP = 200
 MAX_DIST_TO_CELL_PX = 12.0
 MIN_PIXELS = 20
 GRID_OF = {"R": "right", "L": "left", "M": "middle"}
@@ -302,20 +309,24 @@ def _join_line_fragments(mask, colour):
     return out
 
 
-def recognize(head_image):
-    """List every piece seen on the grids (R, L, M) and the pad."""
+def recognize(head_image, grids_only=False):
+    """List every piece seen on the grids (R, L, M) and the pad. grids_only (container mode): the grids, no pad."""
     import cv2
     img = duplo_detect._load_bgr(head_image)
     if img is None or img.ndim != 3:
         return []
     found = []
     for colour, mask in _masks(img).items():
+        if grids_only:
+            mask[:GRIDS_ONLY_TOP] = 0
         mask = _join_line_fragments(mask, colour)
         n, lab, st, cents = cv2.connectedComponentsWithStats(mask)
         for i in range(1, n):
             px0 = int(st[i, 4])
             cx0, cy0 = cents[i]
             if px0 < MIN_PIXELS or not (TABLE_ROI[0] <= cx0 <= TABLE_ROI[2] and TABLE_ROI[1] <= cy0 <= TABLE_ROI[3]):
+                continue
+            if BIG_BLOB_PX and px0 > BIG_BLOB_PX:
                 continue
             comp = (lab == i).astype(np.uint8)
             parts = _split(comp, colour) if px0 > MAX_SINGLE_PX[colour] else [comp]
@@ -331,7 +342,7 @@ def recognize(head_image):
             parent_pca = _describe(comp)[6] if len(parts) > 1 else None
             for part in parts:
                 px, cx, cy, L, W, long_ang, pca_ang = _describe(part)
-                on_pad = PAD_BOX[0] <= cx <= PAD_BOX[2] and PAD_BOX[1] <= cy <= PAD_BOX[3]
+                on_pad = not grids_only and PAD_BOX[0] <= cx <= PAD_BOX[2] and PAD_BOX[1] <= cy <= PAD_BOX[3]
                 if px < max(MIN_PIXELS, (MIN_PIECE_PX_ON_PAD if on_pad else MIN_PIECE_PX)[colour]):
                     continue
                 cell = min(CELLS, key=lambda k: math.hypot(cx - CELLS[k][0], cy - CELLS[k][1]))

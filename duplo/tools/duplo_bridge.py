@@ -40,6 +40,7 @@ from v070_demo.executor_bridge import ExecutionBridge, PhaseStepResult
 
 import duplo_aim
 import duplo_client as dc
+import duplo_container
 import duplo_recognize
 
 TEACHER_COLOUR = {"red": "red", "yellow": "yellow", "teal": "blue"}
@@ -48,9 +49,14 @@ GRID_ORDER = {"right": 0, "middle": 1, "left": 2}
 CONFIDENCE = {"high": 0.95, "check": 0.75}     # recogniser's own words -> his 0..1 (his minimum 0.70)
 HELD_MIN_M, HELD_MAX_M = 0.010, 0.045          # gripper width that means a piece is held
 HELD_MAX_SHORT_ENDS_2X4_M = 0.065              # 2x4 gripped on its short ends (63.5 mm long): 25 Nov robot read 0.054
+# 7 Dec, sorting with both arms: both reach past the middle line, so a pick only starts with BOTH hands at Home
+# (hand position there, each arm's own frame: 0.127, 0.000, 0.178 in the 4 and 7 Dec logs).
+HOME_XYZ_M = (0.127, 0.0, 0.178)
+HOME_NEAR_M = 0.050
 OPEN_MIN_M = 0.055                             # his release check: gripper open
 WRIST_HELD_MIN_AREA_PX = 1500                  # wrist outline this big next to the grasp pixel = between the fingers
 PHASE_TIMEOUT_S = 300.0
+ORIG_MIDLINE = dict(dc.MIDLINE_LIMIT)      # 4 Dec: the arms' midline guards before any box mode widened one
 EMPTY_RECHECK_S = 3.0            # table looks empty: keep looking this long before the batch may end
 
 
@@ -105,7 +111,11 @@ class DuploBridge(ExecutionBridge):
                  confirm_startup_home: bool = False, confirm_exit_home: bool = False,
                  image_client_cls: Callable[..., Any] | None = None, robot_cls: Callable[[], Any] | None = None,
                  health_fn: Callable[[str, str], dict] | None = None, clock_fn: Callable[[], float] | None = None,
-                 moved_first: bool = True):
+                 moved_first: bool = True, sort_boxes: bool = False,
+                 sort_arms: tuple[str, ...] = ("left",),
+                 box_arms: dict[str, tuple[str, str]] | None = None, box_speed: float = 0.3,
+                 rise_after_drop: bool = False, skip_home: bool = False,
+                 hold_still: bool = False):
         """arms: {"right": (server_url, checkpoint), "left": (...)}; an arm left out = its pieces
         are shown but marked not pickable."""
         if pick_mode not in ("vla-led", "aim"):
@@ -115,6 +125,24 @@ class DuploBridge(ExecutionBridge):
         # (same colour, same shape if possible, nearest to where it was) instead of the roomiest brick, which
         # often meant switching arm. moved_first=False = before 2 Dec (his roomiest-first choice).
         self.moved_first = bool(moved_first)
+        # 4 Dec: SORTING into the 3 boxes (red -> left, yellow -> middle, teal -> right) instead of the cork pad.
+        # Each pick = the tested combined command (left3_45k, 4 Dec: 18/19): code flies + centres, the model rises,
+        # closes, carries and drops into its colour's box with the colour's own sentence. Only arms with a
+        # colour model (dc.MODEL_DROP_BOXES "<arm>_colours") pick; the release check = gripper open + brick gone
+        # from its cell (the boxes hide it). sort_boxes=False = the cork-pad dashboard as before.
+        self.sort_boxes = bool(sort_boxes)
+        self.sort_arms = tuple(sort_arms)      # 7 Dec: right joins once right3_45k is tested on the robot
+        if self.sort_boxes and pick_mode != "vla-led":
+            raise ValueError("sorting needs pick_mode 'vla-led' (the model carries and drops)")
+        # 7 Dec (user), container mode only, both off = as before:
+        # rise_after_drop = the code lifts the open hand instead of waiting for the model to leave the box.
+        # skip_home = after a clean drop the arm stays over the container when its next brick is for the same arm, and
+        # goes straight there (like the cork pad). Brick not seen -> aside and look again -> still not -> Home and look.
+        # The other arm's turn, or anything but a clean drop: both go Home first, as before.
+        self.rise_after_drop = bool(rise_after_drop)
+        self.skip_home = bool(skip_home)
+        self.hold_still = bool(hold_still)       # 8 Dec: the hand stays put until the fingers are shut (container mode)
+        self._up_args = None                     # the pick args of the arm that stayed up over the container
         self._moved_retry: dict | None = None
         # 2 Dec (run 141155: 10 "moved 69 mm" rounds on one red plate that never moved): the same brick reported
         # "moved" again and again. 2 wrist readings within MOVED_SAME_SPOT_M -> next pick goes where the WRIST
@@ -124,6 +152,20 @@ class DuploBridge(ExecutionBridge):
         self.arms = {a: (s.rstrip("/"), c) for a, (s, c) in arms.items()}
         self.pick_mode = pick_mode
         self.speed = float(speed)
+        # 7 Dec: ONE dashboard for both: box_arms = the container models (right3_45k / left3_45k) next to the cork-pad
+        # ones; switch_mode() swaps models, speed and pick command between batches. None = one mode only, as before.
+        self._mode_setup = None
+        if box_arms:
+            if self.sort_boxes or pick_mode != "vla-led":
+                raise ValueError("box_arms starts in cork-pad mode, with pick_mode 'vla-led'")
+            self._mode_setup = {
+                "pad": {"arms": self.arms, "speed": self.speed, "sort": False},
+                "container": {"arms": {a: (u.rstrip("/"), c) for a, (u, c) in box_arms.items()},
+                              "speed": float(box_speed), "sort": True}}
+            self.sort_arms = tuple(box_arms)
+        self._boxes: list[dict] = []               # 7 Dec: bricks sorted into the container, over all batches (page counter)
+        self._switch = {"seq": 0, "stage": "idle", "to": None, "title": "", "text": ""}
+        self._switch_cancel = threading.Event()
         self.img_host = img_host
         self.run_dir = Path(run_dir) if run_dir else None
         self.confirm_startup_home = bool(confirm_startup_home)
@@ -151,6 +193,7 @@ class DuploBridge(ExecutionBridge):
         self._table_all: list[dict] = []           # every piece of the last look (grids + pad), for our page
         self._table_look_t = 0.0
         self._display: dict[str, dict] = {}         # what the page's map shows: spot -> {"piece", "missed"}
+        self._busy_add: dict[str, int] = {}          # 10 Dec: new bricks seen during a pick, looks in a row
         self._map_pending: set[str] = set()         # new map spots seen in one look so far
         self._map_thread: threading.Thread | None = None
         self._map_stop = threading.Event()
@@ -165,11 +208,18 @@ class DuploBridge(ExecutionBridge):
         # and it comes off the queue; the robot carries on in its own order. Kept off the queue until a place.
         self._queue_blocked: set[str] = set()
         self._queue_alerts: list[dict] = []
+        # 7 Dec (user): the brick being picked stays #1 on the page until it is placed. queue_lock=False = before.
+        self.queue_lock = True
+        self._locked: dict | None = None           # {id, colour, shape, cell}: id = the map id the page knows
+        self._only: list[dict] | None = None       # 7 Dec: typed "pick teal M1" = only these bricks (None = all)
+        self._queue_done: list[dict] = []          # placed bricks, so the page moves its queue up at once
         self._pick_rows: list[dict] = []           # one row per finished pick (same as picks.csv)
         self._frame_cache: dict[str, tuple[float, bytes]] = {}
         self._hold = threading.Event()
         self._paused = threading.Event()            # his PAUSE: our pick holds before its next move (not a stop)
         dc.PAUSE_WAIT = self._pause_wait
+        dc.ON_AIM_FOLLOW = self._map_aim_follow     # 14 Dec: map follows the arm's AIM FOLLOW (display only)
+        print("[MAP] code of 14 Dec 14:20+: map drops every spot of a pick when the hand goes up empty", flush=True)
         self._pick: dict[str, Any] | None = None  # the pick running in its worker thread
         self._picks_done = 0
 
@@ -244,16 +294,75 @@ class DuploBridge(ExecutionBridge):
                 if isinstance(frame, (bytes, bytearray, memoryview)):
                     import cv2
                     img = cv2.imdecode(np.frombuffer(bytes(frame), dtype=np.uint8), cv2.IMREAD_COLOR)
-                look = duplo_recognize.recognize(img)
+                look = duplo_recognize.recognize(img, grids_only=self.sort_boxes and self.GRIDS_ONLY_IN_BOXES)
                 with self._lock:
                     self._map_jpeg = jpeg
                     # 27 Nov (user): while a pick runs the arm hides part of the table, so bricks "vanished" or
                     # turned on the map. The map is frozen during a pick; it updates again once the pick ends.
                     if not self._pick_running() and not self._arm_over_grid():
                         self._update_map(look)
+                    elif self.MAP_ADD_WHILE_BUSY:
+                        self._add_unhidden(look)       # 10 Dec: a brick put back far from the arm shows anyway
             except Exception:
                 pass
             self._map_stop.wait(max(0.05, self.MAP_LOOK_EVERY_S - (time.monotonic() - t0)))
+
+    MAP_ADD_WHILE_BUSY = True  # 10 Dec; False = the map stays fully frozen during a pick, as before
+    MAP_ADD_FAR_M = 0.10       # a new brick this far (cell centre to the hand, in xy) from its arm is not hidden by it
+    MAP_ADD_LOOKS = 3          # ... and is added once this many looks in a row see it (1.5 s; no ghosts from the arm)
+
+    def _ee_xy(self, arm: str):
+        try:
+            pos = np.asarray(getattr(self._robot, f"{arm}_arm").get_ee_pose_euler()[0], dtype=float).reshape(3)
+            return float(pos[0]), float(pos[1])
+        except Exception:
+            return None
+
+    def _add_unhidden(self, look: list[dict]) -> None:
+        """10 Dec (user: "if i place a brick back the dashboard should update it"). While a pick runs (or an arm is
+        over a grid) the map is frozen, since the arm hides bricks. Now a NEW brick that is far from the arm working
+        that grid is still added, once MAP_ADD_LOOKS looks in a row see it. Nothing is removed, moved or turned
+        while frozen: that waits for the pick to end, as before. Display only, as the rest of the map."""
+        if self._robot is None or not self.motion:
+            return
+        counts = {}
+        for p in look:
+            arm = ARM_OF_GRID.get(p.get("grid"))
+            if arm is None or arm not in self.arms:
+                continue                       # the cork pad / an arm not in use: wait for the pick to end
+            spot = f"{p['colour']}_{p['cell']}"
+            if spot in self._display or any(
+                    d["piece"]["colour"] == p["colour"] and math.hypot(d["piece"].get("cx", 1e9) - p.get("cx", 0),
+                                                                     d["piece"].get("cy", 1e9) - p.get("cy", 0)) <= self.SAME_BRICK_PX
+                    for d in self._display.values()):
+                continue                       # already on the map (maybe in the next cell, on a line)
+            hand = self._ee_xy(arm)
+            cell = self._cell_table(arm).get(p["cell"])
+            if hand is None or cell is None or math.hypot(cell[0] - hand[0], cell[1] - hand[1]) < self.MAP_ADD_FAR_M:
+                continue                       # near the hand: it may be the arm itself, wait
+            counts[spot] = self._busy_add.get(spot, 0) + 1
+            if counts[spot] >= self.MAP_ADD_LOOKS:
+                self._display[spot] = {"piece": p, "missed": 0, "hist": [(p["shape"], p.get("angle_deg"))]}
+                if getattr(self, "_pick", None) is not None:
+                    self._pick.setdefault("map_added", []).append(spot)    # 14 Dec: dropped with the pick if it misses
+                print(f"[MAP] {p['colour']} {p['shape']} in {p['cell']} added during a pick (far from the {arm} hand)",
+                      flush=True)
+                self._took_out_of_box(p)
+        self._busy_add = {k: v for k, v in counts.items() if k not in self._display}
+
+    def _took_out_of_box(self, p: dict) -> None:
+        """10 Dec (user: a teal 1x2 taken out of the container and put back on the table; "when theres no brick in
+        the container it should be cleared"). The head camera cannot see into the container, so the page's container
+        list only knows what went in. A NEW brick on the table of the same colour + shape as one in the list most
+        likely came out of it: take one off the list. Container mode only. Reset box count still clears it all."""
+        if not self.sort_boxes:
+            return
+        for i, b in enumerate(self._boxes):
+            if b.get("colour") == p.get("colour") and b.get("shape") == p.get("shape"):
+                del self._boxes[i]
+                print(f"[BOX] a {p['colour']} {p['shape']} is back on the table: taken off the container list "
+                      f"({len(self._boxes)} left)", flush=True)
+                return
 
     def _arm_over_grid(self) -> bool:
         """An arm hovering over the grid (e.g. after a skip, before the next pick) hides bricks from the head
@@ -281,6 +390,8 @@ class DuploBridge(ExecutionBridge):
         """The map entry of the brick being picked right now (its colour + where the pick went)."""
         if not self._pick_running():
             return None
+        if self._pick.get("map_spot") in self._display:
+            return self._pick["map_spot"]          # 14 Dec: the arm followed the brick to this spot
         q = self._pick.get("piece") or {}
         best, best_d = None, None
         for spot, d in self._display.items():
@@ -291,6 +402,24 @@ class DuploBridge(ExecutionBridge):
             if dist <= self.SAME_BRICK_PX and (best_d is None or dist < best_d):
                 best, best_d = spot, dist
         return best
+
+    # 14 Dec (user: "when i shift a brick L9 -> L8, the old one still has the block, the new one is also there"). A new
+    # brick was added after 2 looks, but the old spot only went after 8 missed looks (4 s); a pick starting in between
+    # froze the map with both. Now, the moment a new brick is added, the nearest map brick of the same colour within
+    # MAP_SHIFT_PX (~2 cells) that this look does NOT see is the same brick moved: its old spot goes at once.
+    # Only when the map updates (not during a pick: that freeze is unchanged). False = before.
+    MAP_SHIFT_REPLACE = True
+    MAP_SHIFT_PX = 32.0        # a cell is ~16 px
+
+    def _drop_shifted_from(self, spot: str, p: dict, seen: dict) -> None:
+        old = [(math.hypot(d["piece"].get("cx", 1e9) - p.get("cx", 0), d["piece"].get("cy", 1e9) - p.get("cy", 0)), s)
+               for s, d in self._display.items()
+               if s != spot and s not in seen and "_PAD" not in s and d["piece"]["colour"] == p["colour"]]
+        old = [o for o in old if o[0] <= self.MAP_SHIFT_PX]
+        if old:
+            _, gone = min(old)
+            del self._display[gone]
+            print(f"[MAP] {gone} -> {spot}: the brick was moved, old spot off the map", flush=True)
 
     def _update_map(self, look: list[dict]) -> None:
         """Display only (picking always uses the fresh look): the head camera sometimes misses a brick
@@ -350,6 +479,7 @@ class DuploBridge(ExecutionBridge):
             seen[spot] = dict(p, shape=shape, angle_deg=angle)
         # a NEW brick appears only once two looks in a row see it (a one-look ghost, e.g. the part of a brick
         # cut off by a grid line, never shows); the very first look of the table shows everything at once
+        self._display_seen_once = bool(self._display) or getattr(self, "_display_seen_once", False)
         if self._display:
             fresh = {k for k in seen if k not in self._display}
             for k in fresh - self._map_pending:
@@ -366,6 +496,10 @@ class DuploBridge(ExecutionBridge):
         if lost:
             self._save_map_debug(lost, look)
         for spot, p in seen.items():
+            if spot not in self._display and self._display_seen_once:
+                self._took_out_of_box(p)               # 10 Dec: a brick back on the table (not the first look)
+                if self.MAP_SHIFT_REPLACE and "_PAD" not in spot:
+                    self._drop_shifted_from(spot, p, seen)
             d = self._display.setdefault(spot, {})
             d["piece"], d["missed"] = p, 0
             d.setdefault("hist", [(p["shape"], p.get("angle_deg"))])
@@ -376,6 +510,13 @@ class DuploBridge(ExecutionBridge):
     MOVED_SAME_SPOT_M = 0.020   # two wrist readings this close = the brick is really there, the head camera is off
     MOVED_SKIP_AFTER = 3        # this many "moved" rounds on one brick in a row -> skip it (no endless loop)
     SAME_BRICK_PX = 14.0   # head-camera px: a cell is ~16 px, so a centre that moved less is the same brick
+
+    def _in_only(self, p: dict) -> bool:
+        """7 Dec: the run was typed for these bricks only (or the person queued this one during the run)."""
+        if not self._only or any((q.split("_")[0], q.split("_")[-1]) == (p["colour"], p["cell"]) for q in self._queue):
+            return True
+        return any(o["colour"] == p["colour"] and (o["cell"] == p["cell"] or math.hypot(
+            o.get("cx", 1e9) - p.get("cx", 0), o.get("cy", 1e9) - p.get("cy", 0)) <= self.SAME_BRICK_PX) for o in self._only)
 
     def _resolve_wanted(self, table: list[dict]) -> dict | None:
         """The first brick of our page's queue that is on the table now. The page knows bricks by their map
@@ -464,7 +605,9 @@ class DuploBridge(ExecutionBridge):
                                "arm": arm, "pickable": ok, "missed": d["missed"], "picking": spot == picking})
             return {"pieces": pieces, "picks": list(self._pick_rows), "motion": self.motion, "arms": sorted(self.arms),
                     "wanted": self._wanted, "queue_alerts": list(self._queue_alerts[-10:]),
-                    "pick_mode": self.pick_mode, "arm_up": self._arm_up}
+                    "locked": dict(self._locked) if self._locked else None, "queue_done": list(self._queue_done[-10:]),
+                    "pick_mode": self.pick_mode, "arm_up": self._arm_up, "sort": self.sort_boxes,
+                    "boxes": list(self._boxes), "can_switch": self._mode_setup is not None, "switch": dict(self._switch)}
 
     # ---- cameras -------------------------------------------------------------------------
     def _images(self):
@@ -482,6 +625,8 @@ class DuploBridge(ExecutionBridge):
             return bytes(frame)
         return base64.b64decode(dc.enc_jpeg_b64(frame))
 
+    GRIDS_ONLY_IN_BOXES = True     # 8 Dec: container mode ignores everything past the grids. False = as before
+
     def _head_pieces(self) -> list[dict]:
         frame = dc.wait_frame(self._images().get_head_frame)
         self._last_head_jpeg = self._to_jpeg(frame)
@@ -489,7 +634,7 @@ class DuploBridge(ExecutionBridge):
         if isinstance(frame, (bytes, bytearray, memoryview)):
             import cv2
             img = cv2.imdecode(np.frombuffer(bytes(frame), dtype=np.uint8), cv2.IMREAD_COLOR)
-        return duplo_recognize.recognize(img)
+        return duplo_recognize.recognize(img, grids_only=self.sort_boxes and self.GRIDS_ONLY_IN_BOXES)
 
     def _wrist_sees_piece(self, arm: str, colour: str) -> bool | None:
         """Is a piece of this colour right between the fingers? None = camera gave nothing."""
@@ -522,6 +667,10 @@ class DuploBridge(ExecutionBridge):
         on_grids = spots(pieces)
         idle = self._pick is None or self._pick.get("rc") is not None
         missing = self._prev_ids - on_grids - {self._just_picked}
+        if self.motion and idle and self.sort_boxes and self._arm_up is not None and (missing or not on_grids):
+            pieces = self._clear_the_view(missing)
+            on_grids = spots(pieces)
+            missing = self._prev_ids - on_grids - {self._just_picked}
         if self.motion and idle and missing:
             # after a place: something seen before is not seen now -> look again for a few seconds
             # from where the arm is (user 25 Nov: no Home trip between pieces)
@@ -567,6 +716,9 @@ class DuploBridge(ExecutionBridge):
             obs_id = f"duplo_obs_{self._obs_seq:04d}"
             obs_ts = self._clock()
             table = [p for p in pieces if p["grid"] in ARM_OF_GRID and piece_id(p) not in self._placed]
+            table = [p for p in table if self._in_only(p)]
+            if self.MAP_FOLLOW_MOVED and self._moved_retry is not None:
+                self._map_follow_moved(table)
             self._skip &= {piece_id(p) for p in table}     # a skipped brick seen in another cell is tried again
             # his rule: one object per colour; show the next one of each colour
             chosen: dict[str, dict] = {}
@@ -636,6 +788,194 @@ class DuploBridge(ExecutionBridge):
                   + f" -> shown: {', '.join(o.object_id for o in out) or 'none'}", flush=True)
             return obs_id, out
 
+    def _clear_the_view(self, missing: set[str]) -> list[dict]:
+        """7 Dec, skip_home: a brick is not seen while the hand waits over the container (it may hide it). Aside and
+        look again; still not seen -> both Home and look again, so a hidden brick never ends the batch."""
+        what = ", ".join(sorted(missing)) or "no brick"
+        why = "not seen" if missing else "on the grid"
+        try:
+            print(f"[SKIP HOME] {what} {why}: the {self._arm_up} hand moves aside and looks again", flush=True)
+            dc.apply_arm_config(self._arm_up)
+            dc.apply_model_drop_box(self._arm_up, colours=True)
+            dc.wait_beside(getattr(self._robot, f"{self._arm_up}_arm"), self._up_args)
+            time.sleep(0.5)
+            pieces = self._head_pieces()
+            now = spots(pieces)
+            if now and not (self._prev_ids - now - {self._just_picked}):
+                print("[SKIP HOME] seen again", flush=True)
+                return pieces
+        except Exception as exc:
+            print(f"[SKIP HOME] cannot move aside ({type(exc).__name__}: {exc})", flush=True)
+        print("[SKIP HOME] still not seen: Home and look again", flush=True)
+        self._robot.go_home()
+        time.sleep(4.0)
+        self._arm_up = None
+        return self._head_pieces()
+
+    # 14 Dec (user: "when theres nothing on the table and i add a block for the same arm, the arm goes Home and then
+    # picks it - can it not go back home"). Asked once the gripper has opened over the container:
+    #   DROP_FRESH_LOOK: the head camera looks at the table right then (the hand is over the container, the grid in
+    #     view) instead of the look from before the pick, so a brick put down DURING the pick counts. False = before.
+    #   EMPTY_WAIT_S: only when that look finds the table EMPTY: the hand waits over the container this long, looking
+    #     every 0.5 s. A brick for this arm (2 looks in a row) -> stays up and goes straight to it; a brick for the
+    #     other arm, Pause, or nothing -> Home, as before. Bricks still on the table: no waiting, as before. 0 = off.
+    #     Robot 14 Dec: tried 15 s; user: 5 s is enough (bricks are just put on the table).
+    DROP_FRESH_LOOK = True
+    EMPTY_WAIT_S = 5.0
+
+    def _grid_bricks(self, pieces: list[dict]) -> list[dict]:
+        return [q for q in pieces if q.get("grid") in ARM_OF_GRID]
+
+    def _stay_up_after_drop(self, arm: str, p: dict) -> bool:
+        if self.DROP_FRESH_LOOK:
+            try:
+                fresh = self._head_pieces()
+                with self._lock:
+                    self._table_all = list(fresh)
+                print(f"[SKIP HOME] fresh look at the drop: {len(self._grid_bricks(fresh))} brick(s) on the grids",
+                      flush=True)
+            except Exception as exc:
+                print(f"[SKIP HOME] fresh look failed ({type(exc).__name__}: {exc}); using the last look", flush=True)
+        with self._lock:
+            empty = not [q for q in self._grid_bricks(self._table_all)
+                         if (q["colour"], q["cell"]) != (p["colour"], p["cell"])]
+        if not (empty and self.EMPTY_WAIT_S > 0):
+            return self._next_is_same_arm(arm, p)
+        print(f"[SKIP HOME] table empty: the {arm} hand waits over the container up to {self.EMPTY_WAIT_S:.0f} s "
+              f"for a new brick", flush=True)
+        last, deadline = None, time.monotonic() + self.EMPTY_WAIT_S
+        while time.monotonic() < deadline:
+            if self._hold.is_set() or self._paused.is_set() or self._preempt.is_set():
+                print("[SKIP HOME] paused/stopped while waiting: Home", flush=True)
+                return False
+            time.sleep(0.5)
+            try:
+                look = self._grid_bricks(self._head_pieces())
+            except Exception:
+                continue
+            now = {(q["colour"], q["cell"]) for q in look}
+            both = now & (last or set())            # seen in 2 looks in a row: not a one-look ghost
+            last = now
+            if both:
+                with self._lock:
+                    self._table_all = list(look)
+                mine = [q for q in look if (q["colour"], q["cell"]) in both and ARM_OF_GRID[q["grid"]] == arm
+                        and self._in_only(q) and self._pickable(q)[0]]
+                print(f"[SKIP HOME] new brick seen: {', '.join(c + ' ' + k for c, k in sorted(both))} -> "
+                      f"{'staying up, straight there' if mine else 'not for the ' + arm + ' arm: Home'}", flush=True)
+                return bool(mine)
+        print(f"[SKIP HOME] nothing new in {self.EMPTY_WAIT_S:.0f} s: Home", flush=True)
+        return False
+
+    def _next_is_same_arm(self, arm: str, p: dict) -> bool:
+        """7 Dec, skip_home: asked after the drop. The queue's next brick decides; no queue: any brick of this arm left."""
+        with self._lock:
+            rest = [q for q in self._table_all if q["grid"] in ARM_OF_GRID and self._in_only(q)
+                    and (q["colour"], q["cell"]) != (p["colour"], p["cell"]) and self._pickable(q)[0]]
+            for qid in self._queue:
+                nxt = next((q for q in rest if (q["colour"], q["cell"]) == (qid.split("_")[0], qid.split("_")[-1])), None)
+                if nxt is not None:
+                    stay = ARM_OF_GRID[nxt["grid"]] == arm
+                    break
+            else:
+                stay = any(ARM_OF_GRID[q["grid"]] == arm for q in rest)
+        print(f"[SKIP HOME] {'the next brick is for the ' + arm + ' arm too: staying up' if stay else 'no next brick for this arm: Home'}",
+              flush=True)
+        return stay
+
+    # 14 Dec (user: shifted a brick L9 -> L8, the arm went up and looked again, but the dashboard kept L9 and showed
+    # L8 too). When a pick ends with "brick moved", the arm is up and this look (his session's look before the retry)
+    # sees the table. The map takes the moved brick's new spot from THIS look and drops its old spot at once,
+    # instead of waiting for the map's own looks (frozen while an arm is over the grid). Display only. False = before.
+    MAP_FOLLOW_MOVED = True
+
+    # 14 Dec pm (user: "when the arm goes up to check and there's nothing there, the dashboard should drop that brick,
+    # then show the new position, then the arm picks it"). A pick that ends with "brick moved" = the arm checked and
+    # the brick was not there: its map entry goes at once (it was kept because the map is frozen during a pick).
+    # The new position comes from the next look (_map_follow_moved). Dashboard map only. False = before.
+    MAP_DROP_CHECKED = True
+
+    def _map_drop_checked(self, p: dict) -> None:
+        with self._lock:
+            olds = [(0.0 if d["piece"].get("cell") == p.get("cell") else math.hypot(
+                        d["piece"].get("cx", 1e9) - p.get("cx", 0), d["piece"].get("cy", 1e9) - p.get("cy", 0)), s)
+                    for s, d in self._display.items() if d["piece"]["colour"] == p.get("colour") and "_PAD" not in s]
+            olds = [o for o in olds if o[0] <= self.SAME_BRICK_PX]
+            if not olds:
+                return
+            gone = min(olds)[1]
+            del self._display[gone]
+        print(f"[MAP] the arm found nothing at {gone}: off the map (new spot comes from the next look)", flush=True)
+
+    MAP_FOLLOW_SAME_M = 0.08      # 14 Dec: a cell is ~5-6 cm; the hand's spot and the head camera's cell can be 1 apart
+
+    def _map_drop_pick(self, pick: dict, why: str) -> None:
+        """14 Dec (user: "once you lift up your hand or it doesn't grip anything, just remove the original position").
+        The hand went up empty: every map spot this pick was going for goes now: where it started, where the hand
+        followed it, and same-colour bricks the head camera added during this pick. The next look (arm out of the way)
+        puts the brick back where it really is."""
+        p = pick.get("piece") or {}
+        self._map_drop_checked(p)
+        with self._lock:
+            gone = [s for s in dict.fromkeys([pick.get("map_spot")] + list(pick.get("map_added", [])))
+                    if s and s in self._display and self._display[s]["piece"].get("colour") == p.get("colour")]
+            for s in gone:
+                del self._display[s]
+            pick["map_spot"] = None
+            pick["map_added"] = []
+        if gone:
+            print(f"[MAP] {why}: {', '.join(gone)} off the map too (the next look shows where it is)", flush=True)
+
+    def _map_aim_follow(self, xy) -> None:
+        """14 Dec (user video 13:48: shifted L1 -> M3 while the left hand was over it; the hand followed and placed it,
+        but the map kept L1 (green) next to M3, and M3 stayed ~20 s after the place). Called by the arm's AIM FOLLOW
+        with where the hand went: the old spot leaves the map now, the brick shows (green) in the cell the hand is
+        over, and that spot goes when the brick is placed. Display only."""
+        pick = self._pick
+        if pick is None or not self.MAP_DROP_CHECKED:
+            return
+        p = pick.get("piece") or {}
+        cells = duplo_aim.CELL_GRASP_XY                # the picking arm's cells (set for this arm)
+        cell = min(cells, key=lambda c: math.hypot(cells[c][0] - xy[0], cells[c][1] - xy[1]))
+        self._map_drop_checked(p)
+        spot = f"{p.get('colour')}_{cell}"
+        with self._lock:
+            # 14 Dec run 140624: the head camera had already added it in M1, the hand's spot said M2 -> two yellows.
+            # A same-colour brick the head camera added during this pick, within ~1 cell of the hand, IS this brick.
+            near = [(math.hypot(cells[d["piece"]["cell"]][0] - xy[0], cells[d["piece"]["cell"]][1] - xy[1]), s)
+                    for s, d in self._display.items() if s in pick.get("map_added", [])
+                    and d["piece"].get("colour") == p.get("colour") and d["piece"].get("cell") in cells]
+            near = [n for n in near if n[0] <= self.MAP_FOLLOW_SAME_M]
+            if near:
+                spot, cell = min(near)[1], self._display[min(near)[1]]["piece"]["cell"]
+            if spot not in self._display:
+                new = {k: v for k, v in p.items() if k not in ("cx", "cy")}
+                new["cell"] = cell
+                new["grid"] = "middle" if cell.startswith("M") else ("left" if cell.startswith("L") else "right")
+                self._display[spot] = {"piece": new, "missed": 0, "hist": [(new.get("shape"), new.get("angle_deg"))]}
+            pick["map_spot"] = spot
+        print(f"[MAP] the hand followed the brick to {cell}: shown there", flush=True)
+
+    def _map_follow_moved(self, table: list[dict]) -> None:
+        """Called with self._lock held."""
+        m = self._moved_retry or {}
+        if m.get("map_done"):
+            return
+        new = self._find_moved(table)
+        if new is None:
+            return                                 # 14 Dec pm (user): a shift can be any number of tiles: no limit
+        m["map_done"] = True
+        new_spot = f"{new['colour']}_{new['cell']}"
+        olds = [(math.hypot(d["piece"].get("cx", 1e9) - m.get("cx", 0), d["piece"].get("cy", 1e9) - m.get("cy", 0)), s)
+                for s, d in self._display.items() if d["piece"]["colour"] == m.get("colour") and "_PAD" not in s]
+        olds = [o for o in olds if o[0] <= self.SAME_BRICK_PX]
+        gone = min(olds)[1] if olds else None
+        if gone and gone != new_spot:
+            del self._display[gone]
+        self._display[new_spot] = {"piece": dict(new), "missed": 0, "hist": [(new["shape"], new.get("angle_deg"))]}
+        print(f"[MAP] brick moved: {gone or '(not on the map)'} -> {new_spot} (from the look after the arm went up)",
+              flush=True)
+
     def _find_moved(self, table: list[dict]) -> dict | None:
         """The brick that moved mid-pick, in this look: same colour and pickable; same shape first (a small
         piece's shape can flicker), then nearest to where it was before (head-camera pixels)."""
@@ -657,6 +997,8 @@ class DuploBridge(ExecutionBridge):
             return False, f"{arm}_arm_not_configured"
         if p["cell"] not in self._cell_table(arm):
             return False, f"no_hand_position_for_{p['cell']}_yet"      # e.g. middle strip M1-M3 not taught
+        if self.sort_boxes and (arm not in self.sort_arms or f"{arm}_colours" not in dc.MODEL_DROP_BOXES):
+            return False, f"no_sorting_model_for_the_{arm}_arm_yet"
         return True, ""
 
     @staticmethod
@@ -680,6 +1022,18 @@ class DuploBridge(ExecutionBridge):
             time.sleep(2.0)
         return self._robot
 
+    @staticmethod
+    def _check_both_home(robot, but: str | None = None) -> None:
+        """7 Dec: a stopped sort pick leaves its arm where it is; no arm sets off until both are back Home."""
+        for a in ("left", "right"):
+            if a == but:                          # 7 Dec, skip_home: this arm waits over the container on purpose
+                continue
+            xyz = [float(v) for v in list(getattr(robot, f"{a}_arm").get_ee_pose_euler()[0])[:3]]
+            if sum((v - h) ** 2 for v, h in zip(xyz, HOME_XYZ_M)) ** 0.5 > HOME_NEAR_M:
+                print(f"[DUPLO SORT] the {a} arm is not at Home (hand at {[round(v, 3) for v in xyz]}): no pick starts. "
+                      f"Take out any brick it holds, then press Home on the dashboard.", flush=True)
+                raise ValueError(f"{a}_arm_not_at_home_press_home")
+
     def _pick_args(self, arm: str, colour: str, finger_check: bool = True):
         server, ckpt = self.arms[arm]
         argv = ["--server", server, "--expected-checkpoint", ckpt, "--target-color", colour,
@@ -687,6 +1041,16 @@ class DuploBridge(ExecutionBridge):
                 f"--{self.pick_mode}"]
         if not finger_check:
             argv.append("--no-finger-check")
+        if self.sort_boxes:
+            # the 4 Dec tested standalone command (TRAIN_LEFT3_3DEC.md step 7), finger check left to the dashboard
+            argv += ["--colour-sentence", "--model-drop", "--no-code-takeoff", "--max-approach-chunks", "14",
+                     "--model-close", "--blend-overlap", "12", "--exec-steps", "25"]
+            if arm == "right":
+                argv.append("--no-lift-first")        # 7 Dec: as in the right3 robot runs (lift-first can hang over the box)
+            if self.rise_after_drop:
+                argv.append("--rise-after-drop")
+            if self.hold_still:
+                argv.append("--hold-still")
         if self.confirm_exit_home:
             argv.append("--confirm-exit-home")
         if self.run_dir:
@@ -697,6 +1061,29 @@ class DuploBridge(ExecutionBridge):
                 n += 1
             argv += ["--log-dir", str(d)]
         return dc.parse_args(argv)
+
+    def _lock_brick(self, p: dict) -> None:
+        """7 Dec: this brick is being picked now: #1 on the page until it is placed. The page knows bricks by their
+        MAP id; the fresh look may read another shape or the next cell, so find the map entry by place."""
+        if not self.queue_lock:
+            return
+        with self._lock:
+            near = [(0.0 if d["piece"]["cell"] == p["cell"] else math.hypot(d["piece"].get("cx", 1e9) - p.get("cx", 0),
+                                                                            d["piece"].get("cy", 1e9) - p.get("cy", 0)), spot)
+                    for spot, d in self._display.items() if d["piece"]["colour"] == p["colour"] and "_PAD" not in spot]
+            near = [n for n in near if n[0] <= self.SAME_BRICK_PX]
+            q = self._display[min(near)[1]]["piece"] if near else p
+            self._locked = {"id": piece_id(q), "colour": q["colour"], "shape": q["shape"], "cell": q["cell"]}
+        print(f"[DUPLO QUEUE] {self._locked['id']} is being picked: stays #1 until it is placed", flush=True)
+
+    def _unlock_brick(self, *, placed: bool = False) -> None:
+        with self._lock:
+            k, self._locked = self._locked, None
+            if k is None or not placed:
+                return
+            self._queue = [q for q in self._queue if (q.split("_")[0], q.split("_")[-1]) != (k["colour"], k["cell"])]
+            self._queue_done.append({"seq": len(self._queue_done) + 1, "id": k["id"]})
+        print(f"[DUPLO QUEUE] {k['id']} placed: the queue moves up", flush=True)
 
     def _start_pick(self, obj: ObjectRecord) -> dict[str, Any]:
         p = self._last_pieces.get(base_id(obj.object_id))
@@ -715,6 +1102,7 @@ class DuploBridge(ExecutionBridge):
             raise ValueError(f"{obj.object_id} was not in the last look")
         arm = ARM_OF_GRID[p["grid"]]
         colour = "blue" if p["colour"] == "teal" else p["colour"]
+        self._lock_brick(p)
         self._moved_retry = None                  # 2 Dec: used for this look only; a new move sets it again
         pick = {"obj": obj.object_id, "arm": arm, "piece": p, "events": {}, "cond": threading.Condition(),
                 "rc": None, "error": None}
@@ -742,6 +1130,8 @@ class DuploBridge(ExecutionBridge):
             pick["rc"] = dc.PICK_PREEMPTED
             pick["thread"] = None
             return pick
+        if self.sort_boxes:
+            self._check_both_home(robot, but=self._arm_up)
         from_home = self._arm_up != arm
         force = self._all_blocked and self._is_crowded(p)
         if force:
@@ -749,6 +1139,12 @@ class DuploBridge(ExecutionBridge):
             self._all_blocked = False                 # only this one pick; a place clears the waiting list
         args = self._pick_args(arm, colour, finger_check=not force)
         dc.apply_arm_config(arm)
+        dc.MIDLINE_LIMIT[arm] = ORIG_MIDLINE[arm]          # 4 Dec: undo a box mode's wider reach (mode may switch)
+        if self.sort_boxes:
+            dc.apply_model_drop_box(arm, colours=True)     # the colour demos' box + the left arm's reach to the right box
+            # the model was taught from Home; every sort pick ends there, unless skip_home left this arm up
+            from_home = not self.skip_home or self._arm_up != arm
+            self._up_args = args
         dc.RUN_RESULT.clear()
         target = {"cell": p["cell"], "colour": p["colour"], "shape": p["shape"]}
         tr = self._moved_track
@@ -758,6 +1154,10 @@ class DuploBridge(ExecutionBridge):
             target["xy"] = tr["wrist_xy"]
 
         def hook(event, **info):
+            if event == "moved" and self.MAP_DROP_CHECKED:
+                # 14 Dec pm (user: "once it doesnt grip anything and it goes up, just drop the orig one"): the
+                # arm found nothing -> the old spot leaves the map NOW, not after the Home trip
+                self._map_drop_pick(pick, "the hand went up empty")
             if event == "lifted":
                 # wrist photo NOW, while the hand is just above the grid (his LIFTING_CHECK may run later)
                 info["wrist_sees"] = self._wrist_sees_piece(arm, p["colour"])
@@ -780,12 +1180,29 @@ class DuploBridge(ExecutionBridge):
                     return "preempt"
             return self._hold.is_set()
 
+        sort, stayed = self.sort_boxes, []
+        stay_up: Any = not sort
+        if sort and self.skip_home:
+            def stay_up():
+                # the same gripper rule as run_motion's own stay-up check
+                yes = (self._stay_up_after_drop(arm, p) and not self._hold.is_set()
+                       and float(getattr(robot, f"{arm}_arm").get_gripper_distance()) >= 0.045)
+                if yes:
+                    stayed.append(True)
+                    self._arm_up = arm            # known before the dashboard hears that the pick ended
+                return yes
+
         def work():
             try:
                 pick["rc"] = dc.run_motion(args, args.server.rstrip("/"), self._health[arm], robot=robot,
                                            image_client=self._images(), target=target, hook=hook,
-                                           from_home=from_home, stay_up=True, ask_terminal=False)
-                up = (pick["rc"] in (0, dc.PICK_PREEMPTED, dc.PICK_CROWDED, dc.PICK_EMPTY, dc.PICK_MOVED)
+                                           from_home=from_home, stay_up=stay_up, ask_terminal=False)
+                if sort and self.skip_home:
+                    self._arm_up = arm if stayed else None
+                    with pick["cond"]:
+                        pick["cond"].notify_all()         # 8 Dec: without it the dashboard noticed up to 1 s later
+                    return
+                up = not self.sort_boxes and (pick["rc"] in (0, dc.PICK_PREEMPTED, dc.PICK_CROWDED, dc.PICK_EMPTY, dc.PICK_MOVED)
                       and float(getattr(robot, f"{arm}_arm").get_gripper_distance()) >= 0.045)
                 self._arm_up = arm if up else None
             except Exception as exc:          # never leave the dashboard waiting on a dead thread
@@ -839,6 +1256,9 @@ class DuploBridge(ExecutionBridge):
                   f"{wrist_shape}{' (close call)' if red.get('close_call') else ''} -> it was a red {wrist_shape}", flush=True)
         if placed:
             self._drop_from_map(p.get("colour"), p.get("cell"), p.get("cx"), p.get("cy"))
+            if pick.get("map_spot"):               # 14 Dec: placed from the spot the arm followed it to
+                with self._lock:
+                    self._display.pop(pick["map_spot"], None)
         with self._lock:
             self._pick_rows.append({"pick": self._picks_done, "object_id": obj.object_id, "arm": pick["arm"],
                                     "colour": p.get("colour"), "shape": p.get("shape"), "cell": p.get("cell"),
@@ -885,7 +1305,8 @@ class DuploBridge(ExecutionBridge):
             self._pick_rows.append({"pick": self._picks_done + 1, "object_id": pick.get("obj"), "arm": pick.get("arm"),
                                     "colour": p.get("colour"), "shape": p.get("shape"), "cell": p.get("cell"),
                                     "wrist_shape": "", "close_call": False, "offset_mm": None, "close_by": "",
-                                    "placed": False, "note": "finger path blocked: neighbour first"})
+                                    "placed": False, "note": "not gripped: another brick is in a finger's path. It waits; "
+                                            "once a neighbour is placed it is tried again."})
         print(f"[DUPLO CROWDED] {pick.get('obj')}: another brick in a finger's path; it waits until a neighbour is placed",
               flush=True)
         return self._result(phase, gen, ok=False, code="block_slipped_recovered_empty",
@@ -900,7 +1321,7 @@ class DuploBridge(ExecutionBridge):
             self._pick_rows.append({"pick": self._picks_done + 1, "object_id": pick.get("obj"), "arm": pick.get("arm"),
                                     "colour": p.get("colour"), "shape": p.get("shape"), "cell": p.get("cell"),
                                     "wrist_shape": "", "close_by": "", "close_call": False, "offset_mm": None,
-                                    "placed": False, "note": f"{why}: looking again"})
+                                    "placed": False, "note": self._miss_note(why, p)})
         if why == "brick moved" and p:
             self._moved_retry = {"colour": p.get("colour"), "shape": p.get("shape"),
                                  "cx": p.get("cx"), "cy": p.get("cy")}
@@ -918,9 +1339,30 @@ class DuploBridge(ExecutionBridge):
             if wrist_xy is not None:
                 print(f"[DUPLO MOVED] {pick.get('obj')}: the wrist saw it at the same spot twice "
                       f"{[round(v, 3) for v in wrist_xy]}: next try goes there, not to the head camera's cell", flush=True)
+        if self.MAP_DROP_CHECKED and p:
+            self._map_drop_pick(pick, why)          # 14 Dec: also when the gripper closed on nothing
         print(f"[DUPLO EMPTY] {pick.get('obj')}: {why}; looking again (his empty-grasp retry)", flush=True)
         return self._result(phase, gen, ok=False, code="block_slipped_recovered_empty",
                             detail=f"{why} (not gripped)", width=0.075)
+
+    @staticmethod
+    def _miss_note(why: str, p: dict) -> str:
+        """10 Dec (user: "brick moved: looking again" needs more description). What the arm found, what it did,
+        what comes next, from what duplo_client recorded for this pick."""
+        cell = p.get("cell") or "its cell"
+        moved = dc.RUN_RESULT.get("moved") or {}
+        if why == "brick moved" and moved.get("shift_mm") is not None:
+            return (f"brick moved: at the hover the wrist camera saw it {moved['shift_mm']:.0f} mm away from {cell}, "
+                    f"so the hand did not go down. Arm went up; the head camera looks again and picks it at its new spot.")
+        if why == "brick moved" and moved.get("aim_lost"):
+            return (f"brick lost while aiming ({moved['aim_lost']}); the gripper is still empty. Arm went up; "
+                    f"the head camera looks again and tries again.")
+        if why == "brick moved":
+            return ("brick not where the head camera saw it; gripper still empty. Arm went up; looking again, "
+                    "then it tries again.")
+        empty = str(dc.RUN_RESULT.get("empty_grip") or "").replace(": gripper closed on nothing", "")
+        return (f"gripper closed on nothing{f' ({empty})' if empty else ''}: the brick slipped or was missed. "
+                f"Fingers open, arm up; looking again, then it tries again.")
 
     def _is_crowded(self, p: dict) -> bool:
         return any(c["colour"] == p["colour"] and (c["cell"] == p["cell"] or math.hypot(
@@ -937,6 +1379,22 @@ class DuploBridge(ExecutionBridge):
         return self._result(phase, gen, ok=False, code="duplo_pick_stopped", detail=str(why))
 
     def run_phase_step(self, *, obj: ObjectRecord, phase: ExecutionPhase, task_generation: int,
+                       attempt_number: int, now_mono: float) -> PhaseStepResult:
+        """One phase of his session (_phase_step), then the queue lock: placed = the queue moves up; stopped = free."""
+        res = self._phase_step(obj=obj, phase=phase, task_generation=task_generation,
+                               attempt_number=attempt_number, now_mono=now_mono)
+        if phase == ExecutionPhase.RELEASING_CHECK:
+            self._unlock_brick(placed=bool(res.ok and res.visual_block_in_brown_zone))
+        elif not res.ok:
+            k = self._locked
+            # closed on nothing / brick moved: his session tries it again, so a queued brick keeps its place
+            retry = (res.error_code == "block_slipped_recovered_empty" and k is not None
+                     and any((q.split("_")[0], q.split("_")[-1]) == (k["colour"], k["cell"]) for q in self._queue))
+            if not retry:
+                self._unlock_brick()
+        return res
+
+    def _phase_step(self, *, obj: ObjectRecord, phase: ExecutionPhase, task_generation: int,
                        attempt_number: int, now_mono: float) -> PhaseStepResult:
         gen = task_generation
         try:
@@ -968,7 +1426,7 @@ class DuploBridge(ExecutionBridge):
                 return self._failed(phase, gen, pick)
             if phase == ExecutionPhase.GRASPING:
                 pick["gate"] = "go"                    # his session went on to GRASPING: close now
-                if self._wait(pick, "grasped"):
+                if self._wait(pick, "grasped") or self._dropped_anyway(pick):
                     return self._result(phase, gen)
                 if pick.get("rc") == dc.PICK_EMPTY:        # 30 Nov: closed on nothing -> his retry
                     return self._empty_result(phase, gen, pick)
@@ -979,6 +1437,8 @@ class DuploBridge(ExecutionBridge):
                 return self._failed(phase, gen, pick)
             if phase == ExecutionPhase.LIFTING_CHECK:
                 if not self._wait(pick, "lifted"):
+                    if self._dropped_anyway(pick):
+                        return self._result(phase, gen, width=0.030, visual_block_on_table=False)
                     if pick.get("rc") == dc.PICK_EMPTY:
                         return self._empty_result(phase, gen, pick)
                     if pick.get("rc") == dc.PICK_MOVED:
@@ -1012,12 +1472,18 @@ class DuploBridge(ExecutionBridge):
                     with self._lock:
                         self._placed.add(base_id(obj.object_id))
                     self._log_pick(obj, pick, placed=True)
+                    if self.sort_boxes:
+                        with self._lock:
+                            self._pick_rows[-1]["sorted"] = True     # mock: drawn in its box too
+                            self._boxes.append({"colour": pick["piece"]["colour"], "shape": pick["piece"].get("shape")})
                     return self._result(phase, gen, width=0.075, visual_block_in_brown_zone=True,
                                         visual_block_at_gripper=False)
                 # The pick ended at Home with the gripper open (his check also needs width >= 55 mm).
                 # A wrist photo at Home sees the table, not the fingers, so "still at the gripper" is
                 # judged from the head camera: on the pad = not in the hand.
                 p = pick["piece"]
+                if self.sort_boxes:
+                    return self._sorted_check(phase, gen, obj, pick)
                 on_pad = [q for q in self._head_pieces() if q["grid"] == "pad" and q["colour"] == p["colour"]]
                 wrist_below = None
                 if not on_pad and self._arm_up == pick["arm"]:
@@ -1060,6 +1526,48 @@ class DuploBridge(ExecutionBridge):
         except ValueError as exc:
             return self._result(phase, gen, ok=False, code="guard_rejected", detail=str(exc))
 
+    def _dropped_anyway(self, pick) -> bool:
+        """8 Dec, container mode: the pick ran to its end and let go over the container, but a progress message was missed.
+        Carry on: _sorted_check still looks whether the brick is gone from its cell."""
+        yes = bool(self.sort_boxes and self.motion and pick.get("rc") == 0 and dc.RUN_RESULT.get("drop_done")
+                   and dc.opens_over_container(dc.RUN_RESULT.get("model_drop_xyz") or (0.0, 0.0, 0.0)))
+        if yes:
+            print("[DUPLO] the pick finished over the container without a 'lifted' message: checking the table", flush=True)
+        return yes
+
+    def _sorted_check(self, phase, gen, obj, pick) -> PhaseStepResult:
+        """4 Dec, sorting: the brick went into a box, where the head camera cannot see it. Placed = the gripper is
+        open and the brick is gone from the cell it was picked in (the cork pad's third evidence, here the only one)."""
+        p = pick["piece"]
+        try:
+            width = float(getattr(self._robot, f"{pick['arm']}_arm").get_gripper_distance())
+        except Exception:
+            width = 0.0
+        still_there = [q for q in self._head_pieces() if q["grid"] in ARM_OF_GRID and q["colour"] == p["colour"]
+                       and math.hypot(q["cx"] - p.get("cx", 1e9), q["cy"] - p.get("cy", 1e9)) <= self.SAME_BRICK_PX]
+        seen = width >= OPEN_MIN_M and not still_there
+        drop = dc.RUN_RESULT.get("model_drop_xyz")
+        print(f"[DUPLO SORT CHECK] {p['colour']} {p.get('cell')}: gripper {1000 * width:.0f} mm, still in its cell: "
+              f"{bool(still_there)}, model let go at {drop} -> {'in a box' if seen else 'NOT placed'}", flush=True)
+        self._log_pick(obj, pick, placed=seen)
+        with self._lock:
+            if self._pick_rows:
+                self._pick_rows[-1]["sorted"] = True      # the page draws it in its colour's box
+                if not seen:                              # 10 Dec: say why it was not counted
+                    self._pick_rows[-1]["note"] = (
+                        f"not counted as placed: a {p['colour']} brick is still seen in {p.get('cell')} (the same one, "
+                        f"or another of that colour put there). Paused for you: check the container and the table."
+                        if still_there else
+                        f"not counted as placed: the gripper is only {1000 * width:.0f} mm open (it may still hold the "
+                        f"brick). Paused for you: check the hand and the container.")
+            if seen:
+                self._boxes.append({"colour": p["colour"], "shape": p.get("shape")})
+        if seen and self._crowded:
+            print("[DUPLO CROWDED] a brick was sorted: the waiting bricks may be tried again", flush=True)
+            self._crowded = []
+            self._queue_blocked = set()
+        return self._result(phase, gen, visual_block_in_brown_zone=seen, visual_block_at_gripper=not seen)
+
     def run_empty_grasp_recovery(self, *, obj: ObjectRecord, task_generation: int, now_mono: float) -> PhaseStepResult:
         # our pick already opens and lifts after an empty squeeze; the pick ends there
         if self._pick is not None:
@@ -1084,6 +1592,7 @@ class DuploBridge(ExecutionBridge):
             return True
         self._paused.clear()
         self._hold.set()
+        self._unlock_brick()
         print(f"[DUPLO HOLD] {reason} during {current_phase.value}: stops before the next grip", flush=True)
         return True
 
@@ -1096,6 +1605,7 @@ class DuploBridge(ExecutionBridge):
         with self._lock:
             self._clear_mode = bool(allow_slot_recycling)   # his clear-table mode re-matches bricks by colour
             self._paused.clear()
+            self._locked = None
             self._crowded = []
             # mock: the fake camera shows one photo forever, so "picked" pieces stay hidden for the whole
             # session (clearing them made a second batch see the first batch's pieces again)
@@ -1114,11 +1624,17 @@ class DuploBridge(ExecutionBridge):
         return True, None, None
 
     # ---- our page's queue: pick THIS brick, not just this colour ---------------------------------
-    def set_wanted(self, wanted: str | None, queue: list[str] | None = None) -> dict[str, Any]:
+    def set_wanted(self, wanted: str | None, queue: list[str] | None = None, only: Any = "keep",
+                   clear: bool | None = None) -> dict[str, Any]:
         """The brick at the front of our queue. His session picks by colour; from the next look this
         bridge offers this brick as 'the red one', so his normal next-colour command picks exactly it.
         Clear-the-table mode only (a typed colour order keeps its bound bricks). None = grid order."""
         with self._lock:
+            if clear is not None:                  # sent before Start: his first look comes before begin_new_batch
+                self._clear_mode = bool(clear)
+            if only != "keep":                     # the page sends it before every Start; None = no limit
+                self._only = [dict(next((d["piece"] for d in self._display.values() if piece_id(d["piece"]) == i),
+                                        {"colour": i.split("_")[0], "cell": i.split("_")[-1]})) for i in only] if only else None
             self._queue = [q for q in (queue if queue is not None else ([wanted] if wanted else []))
                            if q and q not in self._queue_blocked]
             table = [p for p in self._table_all if p["grid"] in ARM_OF_GRID]
@@ -1139,6 +1655,7 @@ class DuploBridge(ExecutionBridge):
     def preempt_to_safe_hover(self) -> tuple[bool, str | None, str | None]:
         """His session switches target: our pick lifts the open gripper straight up and ends."""
         pick = self._pick
+        self._unlock_brick()                      # a colour button switched the brick on purpose
         self._preempt.set()
         if pick is None or pick.get("rc") is not None and pick.get("rc") != dc.PICK_PREEMPTED and self.motion:
             self._preempt.clear()
@@ -1165,7 +1682,100 @@ class DuploBridge(ExecutionBridge):
         self._arm_up = None
         return True, None, None
 
+    # ---- 7 Dec: cork pad <-> container, between batches ------------------------------------------
+    SWITCH_LOOKS = 5             # pictures per check (one bad one does not count)
+    SWITCH_WAIT_S = 600.0        # how long the page waits for a person to move the container
+
+    def _say(self, stage: str, title: str, text: str = "") -> None:
+        if (stage, text) != (self._switch["stage"], self._switch["text"]):
+            print(f"[DUPLO MODE] {title} {text}", flush=True)
+        self._switch = {**self._switch, "stage": stage, "title": title, "text": text}
+
+    def _look_at_container(self) -> list:
+        """A few head pictures -> the container's outline in each (None = not seen)."""
+        outlines = []
+        for _ in range(self.SWITCH_LOOKS):
+            frame = dc.wait_frame(self._images().get_head_frame)
+            if isinstance(frame, (bytes, bytearray, memoryview)):
+                import cv2
+                frame = cv2.imdecode(np.frombuffer(bytes(frame), dtype=np.uint8), cv2.IMREAD_COLOR)
+            outlines.append(duplo_container.outline(frame))
+            time.sleep(0.12)
+        return outlines
+
+    def _table_ready(self, to: str) -> tuple[bool, dict]:
+        outlines = self._look_at_container()
+        if to == "container":
+            look = duplo_container.judge(outlines)
+            return look["state"] == "in_place", look
+        if duplo_container.in_work_area(outlines):
+            return False, {"state": "container_in_the_way", "text": "The container is still on the mark."}
+        return True, {"state": "in_place", "text": "Done!"}          # 7 Dec (user): only the container has to be gone
+
+    def _shift_container(self, look: dict) -> bool:
+        """The arms put the container back on its mark. NOT BUILT yet (to be taught / trained): False = ask a person.
+        Mock (no arm motion): only plays the screen, so the page can be tried."""
+        if self.motion:
+            return False
+        self._say("shifting", "Shifting in progress...", "Mock: " + look["text"] + " No arm moves.")
+        self._switch_cancel.wait(5.0)
+        return not self._switch_cancel.is_set()
+
+    def switch_mode(self, to: str) -> None:
+        """Runs in its own thread (the panel starts it and keeps batches from starting meanwhile). The old mode stays
+        on until the new one's models answer AND the camera sees the table ready; any problem = nothing changed."""
+        name = {"container": "container", "pad": "cork pad"}[to]
+        new = self._mode_setup[to]
+        try:
+            self._say("switching", "Switching in progress...", "Checking the arms")
+            if self._robot is not None:
+                self._check_both_home(self._robot)
+            health = {}
+            if self.motion:
+                for arm, (server, ckpt) in new["arms"].items():
+                    self._say("switching", "Switching in progress...", f"Checking the {arm} arm's {name} model")
+                    try:
+                        health[arm] = self._health_fn(server, ckpt)
+                    except Exception as exc:
+                        raise RuntimeError(f"The {arm} arm's {name} model does not answer at {server} "
+                                           f"({type(exc).__name__}). On the VM: bash ~/start_models.sh all") from exc
+            self._say("switching", "Switching in progress...", f"Looking for the {name}")
+            ready, look = self._table_ready(to)
+            title = look["text"]
+            if not ready:
+                if to == "container" and look["state"] == "off" and self._shift_container(look):
+                    ready, title = True, "Done!"
+                deadline = time.monotonic() + self.SWITCH_WAIT_S
+                while not ready and not self._switch_cancel.is_set() and time.monotonic() < deadline:
+                    todo = ("Put it on the black outline; I'm watching." if to == "container"
+                            else "Take the container away; I'm watching.")
+                    self._say("person", "Needs your hands", f"{look['text']} {todo}")
+                    self._switch_cancel.wait(0.4)
+                    ready, look = self._table_ready(to)
+                    title = "Done!"
+                if not ready:
+                    raise RuntimeError("Switch cancelled." if self._switch_cancel.is_set() else "Nobody moved it in time.")
+            if self._switch_cancel.is_set():               # also when Cancel was pressed during the checks
+                raise RuntimeError("Switch cancelled.")
+            with self._lock:
+                self.arms, self.speed, self.sort_boxes = new["arms"], new["speed"], new["sort"]
+                self._health = health
+                dc.MIDLINE_LIMIT.update(ORIG_MIDLINE)          # container mode widened both arms' reach
+                self._wanted, self._queue, self._queue_blocked, self._locked, self._only = None, [], set(), None, None
+                self._crowded, self._skip, self._all_blocked = [], set(), False
+                self._moved_retry = self._moved_track = None
+                self._pick_rows, self._placed, self._boxes = [], set(), []
+                self._prev_ids, self._just_picked, self._display = set(), None, {}
+            self._say("done", title, f"{name.capitalize()} mode is on.")
+        except Exception as exc:
+            why = str(exc)
+            if why.endswith("_arm_not_at_home_press_home"):
+                why = f"The {why.split('_')[0]} arm is not at Home. Press Home, then switch again."
+            stage = "cancelled" if self._switch_cancel.is_set() else "failed"
+            self._say(stage, "Not switched", why)
+
     def shutdown(self) -> None:
+        self._switch_cancel.set()
         self._map_stop.set()
         self._hold.set()
         if self._pick is not None and self._pick.get("thread") is not None:

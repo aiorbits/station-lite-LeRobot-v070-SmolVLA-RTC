@@ -70,7 +70,7 @@ Offline test: `python tests\test_pure_vla.py` (from tools\; replays takes 1, 14,
 
 Laptop, copy only the new file (no other code reaches the robot):
 ```powershell
-scp "C:/intern/Lego Sorting/tools/pure_vla_client.py" lumos@<ROBOT_IP>:~/smolvla/src/
+scp "C:/intern/Lego Sorting/tools/pure_vla_client.py" lumos@192.168.0.101:~/smolvla/src/
 ```
 Robot: dashboard stopped (`pgrep -af duplo_panel` empty), cameras running, both arms clear, then:
 ```bash
@@ -80,5 +80,5 @@ cd ~/smolvla && export PYTHONPATH="$HOME/startouch_sdk/interface_py:/home/lumos/
 python3 -B src/pure_vla_client.py --server http://<VM_IP>:8012 --expected-checkpoint "/home/<VM_USER>/smolvla/outputs/yellow_left_30k/checkpoints/030000/pretrained_model" --arm left --speed 0.25 --confirm-clear --confirm-exit-home --log-dir ./logs/pure_$(date +%m%d_%H%M%S) 2>&1 | tee -a ~/run_pure.log
 ```
 10 runs, one yellow brick each, cells and angles mixed. Score = brick ends up IN the middle box.
-Logs: `scp -r "lumos@<ROBOT_IP>:~/smolvla/logs/pure_*" "C:/intern/Lego Sorting/logs/"` + `~/run_pure.log`.
+Logs: `scp -r "lumos@192.168.0.101:~/smolvla/logs/pure_*" "C:/intern/Lego Sorting/logs/"` + `~/run_pure.log`.
 Pass = 8/10. Under 8: try checkpoint 015000 / 020000 (serve it, change the path), then DAgger round 1.

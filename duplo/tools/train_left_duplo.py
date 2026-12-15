@@ -34,12 +34,15 @@ def main() -> int:
                     help="episodes the dataset must hold (30 Nov: 84 = 64 left grid + 20 middle strip)")
     ap.add_argument("--unfreeze-vision", action="store_true",
                     help="also train the vision-language part (right-arm v2 setting)")
+    ap.add_argument("--arm", choices=("left", "right"), default="left",
+                    help="5 Dec: right = the right-arm dataset (cam_right_wrist -> camera2, as the teacher's "
+                         "train_right_only_woodblock.py did for duplo_right7_10k); default left, as before")
     args = ap.parse_args()
     if min(args.steps, args.batch_size, args.save_freq) < 1:
         ap.error("steps, batch-size and save-freq must be positive")
     info = json.loads((DATASET / "meta/info.json").read_text())
     if info.get("total_episodes") != args.episodes or info["features"]["observation.state"]["shape"] != [7] or info["features"]["action"]["shape"] != [7]:
-        ap.error(f"Expected the DUPLO left7 train{args.episodes} dataset")
+        ap.error(f"Expected the DUPLO {args.arm}7 train{args.episodes} dataset")
 
     input_features = {
         "observation.state": {"type": "STATE", "shape": [7]},
@@ -48,7 +51,7 @@ def main() -> int:
     }
     rename_map = {
         "observation.images.cam_high": "observation.images.camera1",
-        "observation.images.cam_left_wrist": "observation.images.camera2",
+        f"observation.images.cam_{args.arm}_wrist": "observation.images.camera2",
     }
     output = args.output_dir.resolve()
     if args.steps > 1 and not args.dry_run:
@@ -63,7 +66,7 @@ def main() -> int:
         "--policy.input_features=" + json.dumps(input_features, separators=(",", ":")),
         "--policy.output_features=" + json.dumps({"action": {"type": "ACTION", "shape": [7]}}, separators=(",", ":")),
         "--policy.device=cuda", "--policy.push_to_hub=false",
-        f"--dataset.repo_id=local/station_lite_duplo_left7_train{args.episodes}_v1",
+        f"--dataset.repo_id=local/station_lite_duplo_{args.arm}7_train{args.episodes}_v1",
         "--dataset.root=" + str(DATASET),
         "--rename_map=" + json.dumps(rename_map, separators=(",", ":")),
         "--batch_size=" + str(args.batch_size), "--num_workers=4", "--steps=" + str(args.steps),
